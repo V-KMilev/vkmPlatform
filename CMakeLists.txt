@@ -44,6 +44,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE
     glfw
     Threads::Threads    # the pool, and a child process's reader
+    ${CMAKE_DL_LIBS}    # a dynamic library, on Linux
 )
 
 # Nothing else the library links pulls these in: winmm for the frame pacer's 1 ms scheduler tick; shell32, ole32 and uuid for the Documents folder; synchronization for the pool's workers to sleep on a word.

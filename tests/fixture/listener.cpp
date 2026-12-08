@@ -1,4 +1,4 @@
-// A program for the suite to start and stop. As a host's frame does, it asks each few milliseconds whether it should stop, and says so when it is asked; given "deaf" it never asks. Either way it says it has started, and ends by itself after ten seconds. What it says goes to its standard error, and what it answers to its standard output. Given "leave" and a file, it first starts a copy of itself, given "late" and the file, that hears no asking and, a second on, writes "finished" there and ends. Given "flood" it writes to both without a pause, ten seconds long; given "spill" it starts a copy of itself given "flood" and, a moment on, says on both it is exiting and exits with 4. Given "both" and a file, it answers and says by turns, and once the file is there, does so once more and ends. Given "where", it answers the folder it is in and ends. Given "hand" and a file, it starts a copy of itself given "heed" and the file, which writes "listening" there once it asks, and "asked" when it is asked; it exits once the copy listens. Given "input", it answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
+// A program for the suite to start and stop. As a host's frame does, it asks each few milliseconds whether it should stop, and says so when it is asked; given "deaf" it never asks. Either way it says it has started, and ends by itself after ten seconds. What it says goes to its standard error, and what it answers to its standard output. Given "leave" and a file, it first starts a copy of itself, given "late" and the file, that hears no asking and, a second on, writes "finished" there and ends. Given "flood" it writes to both without a pause, ten seconds long; given "spill" it starts a copy of itself given "flood" and, a moment on, says on both it is exiting and exits with 4. Given "both" and a file, it answers and says by turns, and once the file is there, does so once more and ends. Given "load" and a library, it first loads a copy of it and never asks, so stop() ends it with the copy loaded, as a crash would. Given "where", it answers the folder it is in and ends. Given "hand" and a file, it starts a copy of itself given "heed" and the file, which writes "listening" there once it asks, and "asked" when it is asked; it exits once the copy listens. Given "input", it answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
 
 #include <chrono>
 #include <csignal>
@@ -15,6 +15,7 @@
     #include <unistd.h>
 #endif
 
+#include "vkm_platform/process/dynamic_library.h"
 #include "vkm_platform/process/this_process.h"
 
 namespace {
@@ -128,7 +129,11 @@ int main(int argc, char** argv) {
         startCopy(argv[0], "late", argv[2]);
     }
 
-    const bool listens = argc < 2 || std::strcmp(argv[1], "deaf") != 0;
+    Vkm::Platform::DynamicLibrary library;
+    const bool loads = argc > 2 && std::strcmp(argv[1], "load") == 0;
+    if (loads && !library.loadCopy(argv[2])) return 6;
+
+    const bool listens = argc < 2 || (std::strcmp(argv[1], "deaf") != 0 && !loads);
     if (listens) Vkm::Platform::listenForStop();
     std::fprintf(stderr, "started\n");
     for (int i = 0; i < 1000; ++i) {

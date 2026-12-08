@@ -16,9 +16,22 @@ target_link_libraries(vkm_platform_tests PRIVATE
 set_target_properties(vkm_platform_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_log>)
 target_compile_definitions(vkm_platform_tests PRIVATE
     VKM_TEST_SUITE="vkm_platform"
+    VKM_TEST_MODULE="$<TARGET_FILE_NAME:vkm_platform_test_module>"
     VKM_TEST_LISTENER="$<TARGET_FILE_NAME:vkm_platform_test_listener>"
     VKM_TEST_EXECUTABLE="$<TARGET_FILE_NAME:vkm_platform_tests>"
 )
+
+# The library the suite loads, built as a project builds one, beside the suite: there the suite finds it as it runs, by its name alone.
+add_library(vkm_platform_test_module MODULE ${CMAKE_CURRENT_SOURCE_DIR}/fixture/module.cpp)
+target_compile_features(vkm_platform_test_module PRIVATE cxx_std_17)
+set_target_properties(vkm_platform_test_module PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_platform_tests>
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_platform_tests>
+)
+if(WIN32)
+    set_target_properties(vkm_platform_test_module PROPERTIES PREFIX "")
+endif()
+add_dependencies(vkm_platform_tests vkm_platform_test_module)
 
 # A program the suite starts and stops, beside the suite: there it finds the libraries the suite does. A test runs a copy of it from a folder of its own, so its rpath stays absolute whatever the consumer asks: $ORIGIN would name the copy's folder.
 add_executable(vkm_platform_test_listener ${CMAKE_CURRENT_SOURCE_DIR}/fixture/listener.cpp)
@@ -43,7 +56,7 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "shlobj.h in this_process.cpp"
         "linux/close_range.h in child_process.cpp"
         "linux/futex.h in thread_pool.cpp"
-        "fcntl.h|poll.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "dlfcn.h|fcntl.h|poll.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
 set(_doors "vkm_platform: no public header but glfw_api.h includes glfw_api.h or windows_api.h")
 add_test(NAME "${_doors}"
@@ -55,6 +68,6 @@ vkm_test_consumer("vkm_platform: a consumer adds it after vkm_log, and without i
 )
 
 # The suite's own code is held to the library's warnings.
-foreach(_target vkm_platform_tests vkm_platform_test_listener)
+foreach(_target vkm_platform_tests vkm_platform_test_module vkm_platform_test_listener)
     target_compile_options(${_target} PRIVATE ${_vkm_platform_warnings})
 endforeach()
