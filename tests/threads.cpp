@@ -782,7 +782,7 @@ TEST("after the shutdown, which starts no pool, loops run on their caller and ba
 }
 
 TEST("queuing and running a batch allocates no memory") {
-    // Every worker started first, so a worker's start is not counted as a batch's.
+    // Each worker allocates its crash stack as it starts, and that allocation is not the batch's.
     const size_t threads = workerCount() + 1;
     std::atomic<size_t> running{0};
     const auto meet = [&](size_t) {

@@ -1,9 +1,40 @@
-// A program for the suite to start and stop. As a host's frame does, it asks each few milliseconds whether it should stop, and says so when it is asked; given "deaf" it never asks. Either way it says it has started, and ends by itself after ten seconds. What it says goes to its standard error, and what it answers to its standard output. Given "leave" and a file, it first starts a copy of itself, given "late" and the file, that hears no asking and, a second on, writes "finished" there and ends. Given "flood" it writes to both without a pause, ten seconds long; given "spill" it starts a copy of itself given "flood" and, a moment on, says on both it is exiting and exits with 4. Given "both" and a file, it answers and says by turns, and once the file is there, does so once more and ends. Given "load" and a library, it first loads a copy of it and never asks, so stop() ends it with the copy loaded, as a crash would. Given "where", it answers the folder it is in and ends. Given "hand" and a file, it starts a copy of itself given "heed" and the file, which writes "listening" there once it asks, and "asked" when it is asked; it exits once the copy listens. Given "input", it answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
+// A program for the suite to start and stop. Its first argument picks what it does. What it says goes to its standard error, and what it answers to its standard output.
+//
+// Without a mode it says "started", checks every 10 ms whether it should stop, says so when it is asked and exits with 0. Otherwise it ends by itself after two minutes, with 5. Four modes change that:
+//
+// - "claim" and a file: first claims the file, and holds the claim until it ends.
+// - "deaf" never checks for a stop.
+// - "leave" and a file: first starts a copy of itself in mode "late" that ignores a stop.
+// - "load" and a library: first loads a copy of the library, and never checks for a stop.
+//
+// The other modes do one thing and end:
+//
+// - "late" and a file: waits one second and writes "finished" into the file.
+// - "flood": writes to both outputs without a pause for ten seconds.
+// - "much": writes 1 MiB of 'x' and then "last" to each output.
+// - "mute" and a file: closes both outputs and writes "mute" into the file. Once the file says "go", it exits with 4.
+// - "spill": starts a copy of itself in mode "flood", says "exiting" on both outputs a moment later, and exits with 4.
+// - "both" and a file: answers and speaks in turns. Once the file is there, it does so one last time.
+// - "where": answers the folder its executable is in.
+// - "hand" and a file: starts a copy of itself in mode "heed", and exits once the copy listens for a stop.
+// - "heed" and a file: writes "listening" into the file once it listens for a stop, and "asked" when it is asked.
+// - "input": answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
+// - "fail": tells the person running it that it stops, and exits with 3.
+//
+// Four modes crash, after reportCrashes() with the folder they are given:
+//
+// - "crash", a folder, a library and a symbol: calls the symbol, which crashes.
+// - "abort" and a folder: aborts.
+// - "overflow", a folder and a library: overflows its stack in the library's vkmFixtureOverflow. With "worker" last, a pool worker's stack overflows instead.
+// - "slow", a folder and a library: crashes in the library. A second thread aborts once the report's first write has begun. That write waits until the abort waits for the report, and the next one until it waits again. Linux only.
+//
+// With "handed" last, "crash" and "abort" first install a handler of their own, which answers "handed on" and ends the process.
 
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -24,8 +55,10 @@
 #endif
 
 #include "vkm_platform/process/dynamic_library.h"
+#include "vkm_platform/process/failure.h"
 #include "vkm_platform/process/file_lock.h"
 #include "vkm_platform/process/this_process.h"
+#include "vkm_platform/threading/thread_pool.h"
 
 namespace {
 
@@ -64,6 +97,47 @@ void sayWhole(bool answer, const char* said) {
     static_cast<void>(wrote);
 #endif
 }
+
+// This runs while a crash is handled, so it goes past the C library's buffers.
+void sayHandedOn() {
+    sayWhole(true, "handed on\n");
+}
+
+#if defined(_WIN32)
+LONG WINAPI onExceptionBefore(EXCEPTION_POINTERS*) {
+    sayHandedOn();
+    // The process ends with the exception's code, but no debugger or error report is asked for.
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
+extern "C" void onCrashBefore(int signal) {
+    sayHandedOn();
+    // The system's default handler is back by now: Windows' C runtime restores it before a handler runs, and SA_RESETHAND does so here. A fault happens again when this returns; an abort has to be repeated.
+    if (signal == SIGABRT) std::abort();
+}
+
+void handBefore() {
+#if defined(_WIN32)
+    SetUnhandledExceptionFilter(onExceptionBefore);
+    std::signal(SIGABRT, onCrashBefore);
+#else
+    struct sigaction before{};
+
+    before.sa_handler = onCrashBefore;
+    before.sa_flags   = SA_RESETHAND;
+    sigemptyset(&before.sa_mask);
+    sigaction(SIGSEGV, &before, nullptr);
+    sigaction(SIGABRT, &before, nullptr);
+#endif
+}
+
+#if !defined(_WIN32)
+std::atomic<bool>     g_slow{false};   ///< Whether the main thread's writes wait for the second crash.
+std::atomic<bool>     g_begun{false};  ///< Whether the first of those writes has begun.
+std::atomic<uint32_t> g_writes{0};     ///< How many of those writes have begun.
+std::atomic<uint32_t> g_rests{0};      ///< How many waits for the report the second crash has begun.
+#endif
 
 } // namespace
 
@@ -149,10 +223,51 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (argc > 4 && std::strcmp(argv[1], "crash") == 0) {
+        if (argc > 5 && std::strcmp(argv[5], "handed") == 0) handBefore();
+        Vkm::Platform::reportCrashes(argv[2], "The suite's listener, crashing");
+        Vkm::Platform::DynamicLibrary library;
+        if (!library.load(argv[3])) return 6;
+        reinterpret_cast<void (*)()>(library.symbol(argv[4]))();
+        return 7;
+    }
+    if (argc > 3 && std::strcmp(argv[1], "overflow") == 0) {
+        Vkm::Platform::reportCrashes(argv[2], "The suite's listener, overflowing");
+        Vkm::Platform::DynamicLibrary library;
+        if (!library.load(argv[3])) return 6;
+        const auto overflow = reinterpret_cast<int (*)(int)>(library.symbol("vkmFixtureOverflow"));
+        if (argc < 5 || std::strcmp(argv[4], "worker") != 0) return overflow(0);
+        Vkm::Platform::addTask([overflow] { overflow(0); });
+        std::this_thread::sleep_for(std::chrono::minutes(2));
+        return 7;
+    }
+#if !defined(_WIN32)
+    if (argc > 3 && std::strcmp(argv[1], "slow") == 0) {
+        Vkm::Platform::reportCrashes(argv[2], "The suite's listener, crashing slowly");
+        Vkm::Platform::DynamicLibrary library;
+        if (!library.load(argv[3])) return 6;
+        std::thread([] {
+            while (!g_begun.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::abort();
+        }).detach();
+        g_slow.store(true);
+        reinterpret_cast<void (*)()>(library.symbol("vkmFixtureCrash"))();
+        return 7;
+    }
+#endif
     if (argc > 1 && std::strcmp(argv[1], "input") == 0) {
         const int read = std::getchar();
         std::printf("%s\n", read != EOF ? "read" : std::feof(stdin) ? "ended" : "failed");
         return 0;
+    }
+    if (argc > 2 && std::strcmp(argv[1], "abort") == 0) {
+        if (argc > 3 && std::strcmp(argv[3], "handed") == 0) handBefore();
+        Vkm::Platform::reportCrashes(argv[2], "The suite's listener, aborting");
+        std::abort();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "fail") == 0) {
+        Vkm::Platform::showFailure("The listener stops", "the suite asked it to fail");
+        return 3;
     }
     if (argc > 2 && std::strcmp(argv[1], "heed") == 0) {
         Vkm::Platform::listenForStop();

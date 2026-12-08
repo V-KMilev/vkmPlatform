@@ -36,6 +36,7 @@
 #include "vkm_log/assert.h"
 #include "vkm_log/logger.h"
 
+#include "vkm_platform/detail/crash_stack.h"
 #include "vkm_platform/detail/hand_off_clock.h"
 #include "vkm_platform/detail/loop_split.h"
 #include "vkm_platform/windows_api.h"
@@ -232,6 +233,8 @@ Pool::Pool(size_t workers) {
     for (size_t started = 0; started < workers; ++started) {
         try {
             m_workers.emplace_back([this] {
+                // A task may call reportCrashes(), which makes a CrashStack on this thread too. Thread-locals are destroyed in the reverse order, so this one goes last.
+                thread_local const CrashStack t_kept;
                 work();
                 leave();
             });
