@@ -2,12 +2,16 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <string>
+#include <utility>
 
 #if defined(_WIN32)
     #include "vkm_platform/windows_api.h"
+#else
 #endif
 
 #include "vkm_platform/process/discrete_gpu.h"
+#include "vkm_platform/process/file_lock.h"
 #include "vkm_platform/process/this_process.h"
 
 #include "vkm_test/check.h"
@@ -17,6 +21,9 @@
 using namespace Vkm::PlatformTest;
 
 namespace {
+
+using Vkm::Platform::FileLock;
+using Vkm::Test::scratch;
 
 } // namespace
 
