@@ -25,6 +25,7 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "vkm_log/.*"
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
+        "shlobj.h in this_process.cpp"
         "linux/futex.h in thread_pool.cpp"
         "sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
