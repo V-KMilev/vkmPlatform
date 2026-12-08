@@ -41,10 +41,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Threads::Threads    # the pool
 )
 
-# Nothing else the library links pulls these in: winmm for the frame pacer's 1 ms scheduler tick; synchronization for the pool's workers to sleep on a word.
+# Nothing else the library links pulls these in: winmm for the frame pacer's 1 ms scheduler tick; shell32, ole32 and uuid for the Documents folder; synchronization for the pool's workers to sleep on a word.
 if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         winmm
+        shell32
+        ole32
+        uuid
         synchronization
     )
 endif()

@@ -14,6 +14,7 @@ target_link_libraries(vkm_platform_tests PRIVATE
 set_target_properties(vkm_platform_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_log>)
 target_compile_definitions(vkm_platform_tests PRIVATE
     VKM_TEST_SUITE="vkm_platform"
+    VKM_TEST_EXECUTABLE="$<TARGET_FILE_NAME:vkm_platform_tests>"
 )
 
 # Every test the binary lists becomes a ctest when ctest runs: a test added is a test run, with no list to keep.
@@ -25,6 +26,7 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "vkm_log/.*"
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
+        "shlobj.h in this_process.cpp"
         "linux/futex.h in thread_pool.cpp"
         "sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
