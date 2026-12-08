@@ -1,6 +1,6 @@
 # vkmPlatform
 
-The machine a game runs on: a window and its input - keys and buttons by names of our own, the pointer, typed text, dropped files - with its cursor and window modes; a frame pacer; one thread pool; a loaded dynamic library, loaded through a copy so it can be rebuilt while it runs; a child process; a claim on a file; where the system keeps the executable and a user's files; the system asking the process to stop; and a two-GPU laptop's discrete GPU asked for. Windows and Linux. GLFW and the Windows headers are inside it: no public header reaches either but the two doors to them, `glfw_api.h` and `windows_api.h`.
+The machine a game runs on: a window and its input - keys and buttons by names of our own, the pointer, typed text, dropped files - with its cursor and window modes; a frame pacer; one thread pool; a loaded dynamic library, loaded through a copy so it can be rebuilt while it runs; a child process; a claim on a file; where the system keeps the executable and a user's files; the system asking the process to stop; a crash's report and a failed start's message; and a two-GPU laptop's discrete GPU asked for. Windows and Linux. GLFW and the Windows headers are inside it: no public header reaches either but the two doors to them, `glfw_api.h` and `windows_api.h`.
 
 ## Conventions
 
@@ -42,7 +42,7 @@ The window opens on the primary monitor in the mode it is made with. Fullscreen 
 
 ## Requirements
 
-C++17, GCC 15.2 or Clang 21.1.8, CMake 3.28: the versions CI builds with, from `ci/toolchain.json`; through `g++` or `clang++` (clang-cl is refused), on Linux or on Windows. On Linux it links the thread library and `dl`; on Windows `winmm`, `shell32`, `ole32`, `uuid` and `synchronization`. GLFW's own needs (on Linux the X11 and the Wayland headers, as it builds for both) are GLFW's, and as GLFW is C, the consumer enables C beside C++ at its top, where CMake asks it of a language a linked target uses.
+C++17, GCC 15.2 or Clang 21.1.8, CMake 3.28: the versions CI builds with, from `ci/toolchain.json`; through `g++` or `clang++` (clang-cl is refused), on Linux or on Windows. On Linux it links the thread library and `dl`; on Windows `winmm`, `shell32`, `ole32`, `uuid`, `dbghelp` and `synchronization`. GLFW's own needs (on Linux the X11 and the Wayland headers, as it builds for both) are GLFW's, and as GLFW is C, the consumer enables C beside C++ at its top, where CMake asks it of a language a linked target uses.
 
 ## Use
 
@@ -74,6 +74,7 @@ Its asserts follow vkmLog's one switch, `VKM_LOG_ASSERTS`, and otherwise the bui
 | `process/child_process.h`   | `ChildProcess`: a program run in the background, its errors read as they come, its output kept whole as its answer                                                           |
 | `process/file_lock.h`       | `FileLock`: an exclusive claim on a file, refused to a second and let go when its process ends                                                                               |
 | `process/this_process.h`    | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                                                |
+| `process/failure.h`         | `reportCrashes`, `showFailure`: a crash's report and a failed start's message                                                                                                |
 | `process/discrete_gpu.h`    | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`, for an executable's `main.cpp`                                                                                                         |
 | `glfw_api.h`                | GLFW's header, for code that links `glfw` itself                                                                                                                             |
 | `windows_api.h`             | The Windows headers, for the library's sources and `glfw_api.h`                                                                                                              |
@@ -82,7 +83,7 @@ Each is under `vkm_platform/`; the library's own headers are under `vkm_platform
 
 ## Tests
 
-`tests/` holds the library's own suite, built with `VKM_PLATFORM_BUILD_TESTS` on [vkmTest](https://github.com/V-KMilev/vkmTest), whose target `vkm_test` the consumer adds first: each test is `TEST("what works")` in `tests/<topic>.cpp`, a CTest named `vkm_platform: <what works>` and run in a process of its own, so `ctest -L vkm_platform` runs them in the tree of a consumer that calls `enable_testing()`, with `-C <config>` under a multi-config generator. Beside them, CTests of the library as a consumer builds it: its includes and its CMake. A window is made on GLFW's null platform, which needs no display: its surface, its one monitor, its modes and the callbacks it gives GLFW are tested there, and what only a desktop has (input arriving in a poll, the close button pressed, cursor modes shown, the icon shown, a second monitor, the video mode a fullscreen window takes, how the desktop maximizes and restores a window) is walked by hand.
+`tests/` holds the library's own suite, built with `VKM_PLATFORM_BUILD_TESTS` on [vkmTest](https://github.com/V-KMilev/vkmTest), whose target `vkm_test` the consumer adds first: each test is `TEST("what works")` in `tests/<topic>.cpp`, a CTest named `vkm_platform: <what works>` and run in a process of its own, so `ctest -L vkm_platform` runs them in the tree of a consumer that calls `enable_testing()`, with `-C <config>` under a multi-config generator. Beside them, CTests of the library as a consumer builds it: its includes and its CMake. A window is made on GLFW's null platform, which needs no display: its surface, its one monitor, its modes and the callbacks it gives GLFW are tested there, and what only a desktop has (input arriving in a poll, the close button pressed, cursor modes shown, the icon shown, a second monitor, the video mode a fullscreen window takes, how the desktop maximizes and restores a window) is walked by hand. A crash is made in a child process, and its report read back.
 
 ## License
 

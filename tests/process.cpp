@@ -1,4 +1,4 @@
-// Processes: a child program, this process's folders and its stop.
+// Tests child programs, and this process's folders and its stop.
 
 #include <algorithm>
 #include <cerrno>
@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -18,7 +19,6 @@
 #else
     #include <atomic>
     #include <cstddef>
-    #include <dlfcn.h>
     #include <fstream>
     #include <iterator>
     #include <linux/filter.h>
@@ -36,8 +36,6 @@
 #include "vkm_platform/detail/stop_event.h"
 #include "vkm_platform/process/child_process.h"
 #include "vkm_platform/process/discrete_gpu.h"
-#include "vkm_platform/process/dynamic_library.h"
-#include "vkm_platform/process/file_lock.h"
 #include "vkm_platform/process/this_process.h"
 
 #include "vkm_test/check.h"

@@ -51,17 +51,18 @@ target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE
     glfw
-    Threads::Threads    # the pool, and a child process's reader
-    ${CMAKE_DL_LIBS}    # a dynamic library, on Linux
+    Threads::Threads    # the pool, and the thread that reads a child process
+    ${CMAKE_DL_LIBS}    # on Linux, dynamic libraries and the modules a crash report names
 )
 
-# Nothing else the library links pulls these in: winmm for the frame pacer's 1 ms scheduler tick; shell32, ole32 and uuid for the Documents folder; synchronization for the pool's workers to sleep on a word.
+# winmm gives the frame pacer its 1 ms scheduler tick. shell32, ole32 and uuid find the Documents folder. dbghelp writes a crash's minidump. synchronization lets the pool's workers sleep on a word in memory.
 if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         winmm
         shell32
         ole32
         uuid
+        dbghelp
         synchronization
     )
 endif()

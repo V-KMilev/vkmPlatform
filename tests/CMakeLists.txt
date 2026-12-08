@@ -53,9 +53,10 @@ vkm_test_includes("vkm_platform: every file includes only headers that it is all
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
+        "dbghelp.h in failure.cpp"
         "linux/close_range.h in child_process.cpp"
         "linux/futex.h in thread_pool.cpp"
-        "dlfcn.h|fcntl.h|poll.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "dlfcn.h|execinfo.h|fcntl.h|link.h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
         "tracy/Tracy.hpp in profile.h"
 )
 set(_doors "vkm_platform: no public header but glfw_api.h leads to GLFW's or Windows' headers")

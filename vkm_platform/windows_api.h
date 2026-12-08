@@ -1,6 +1,10 @@
 #pragma once
 
-// The one way the library's sources, and glfw_api.h, reach the Windows headers: one that needs more than these (shlobj.h, timeapi.h) includes it after this one. NOGDI keeps GDI out: nothing here draws with it, and its macros (ERROR among them) take names a constant is spelled with. The defines are guarded because MinGW libstdc++ already defines NOMINMAX. minwindef.h's far, near and pascal macros are undefined after, so a header that spells them, as mmsystem.h's do, cannot come after this one. Everything is inside a _WIN32 guard, so any platform includes it.
+// The only way to the Windows headers. A source that needs more of them, such as shlobj.h, includes them after this one.
+//
+// - NOGDI keeps out GDI's macros, which take names that constants use, such as ERROR.
+// - NOMINMAX may already be defined: MinGW's libstdc++ defines it.
+// - far, near and pascal are undefined at the end, so a header that uses them, such as mmsystem.h, cannot come after this one.
 
 #if defined(_WIN32)
     #ifndef WIN32_LEAN_AND_MEAN
