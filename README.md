@@ -1,6 +1,6 @@
 # vkmPlatform
 
-The machine a game runs on: a frame pacer; one thread pool; a claim on a file; where the system keeps the executable and a user's files; and a two-GPU laptop's discrete GPU asked for. Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
+The machine a game runs on: a frame pacer; one thread pool; a child process; a claim on a file; where the system keeps the executable and a user's files; the system asking the process to stop; and a two-GPU laptop's discrete GPU asked for. Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
 
 ## Conventions
 
@@ -37,12 +37,13 @@ Its asserts follow vkmLog's one switch, `VKM_LOG_ASSERTS`, and otherwise the bui
 |---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `time/frame_pacer.h`      | `FramePacer`: a loop's frames held to a rate                                                                                                                                 |
 | `threading/thread_pool.h` | `parallelFor`, `parallelGrain`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
+| `process/child_process.h` | `ChildProcess`: a program run in the background, its errors read as they come, its output kept whole as its answer                                                           |
 | `process/file_lock.h`     | `FileLock`: an exclusive claim on a file, refused to a second and let go when its process ends                                                                               |
-| `process/this_process.h`  | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`                                                                                  |
+| `process/this_process.h`  | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                                                |
 | `process/discrete_gpu.h`  | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`, for an executable's `main.cpp`                                                                                                         |
 | `windows_api.h`           | The Windows headers, for the library's sources                                                                                                                               |
 
-Each is under `vkm_platform/`.
+Each is under `vkm_platform/`; the library's own headers are under `vkm_platform/detail/`, which no consumer includes.
 
 ## Tests
 

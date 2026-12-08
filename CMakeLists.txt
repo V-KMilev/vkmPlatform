@@ -24,7 +24,7 @@ file(GLOB_RECURSE _vkm_platform_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE
 add_library(${PROJECT_NAME} STATIC ${_vkm_platform_sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# The repository's root, above vkm_platform/, so an include names the library: "vkm_platform/<area>/<header>.h".
+# The repository's root, above vkm_platform/, so an include names the library: "vkm_platform/<area>/<header>.h". The library's own headers are in vkm_platform/detail/, which no consumer includes.
 target_include_directories(${PROJECT_NAME} PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:include>
@@ -38,7 +38,7 @@ target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 
 find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    Threads::Threads    # the pool
+    Threads::Threads    # the pool, and a child process's reader
 )
 
 # Nothing else the library links pulls these in: winmm for the frame pacer's 1 ms scheduler tick; shell32, ole32 and uuid for the Documents folder; synchronization for the pool's workers to sleep on a word.

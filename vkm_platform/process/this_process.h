@@ -45,4 +45,16 @@ std::filesystem::path userDocumentsDir();
  */
 void attachParentConsole();
 
+/**
+ * @brief From now on, note when the system asks this process to stop, instead of letting that end it.
+ *
+ * On Linux the request is SIGINT (Ctrl+C) or SIGTERM. On Windows it is Ctrl+C, Ctrl+Break, the console closing, or ChildProcess::stop. Check stopRequested() each frame and leave through the normal exit. Only a closing Windows console still ends the process by itself, after a few seconds.
+ *
+ * Call it first in main, so that a request that comes while the program starts is noticed too. A second call does nothing. On Windows a stop event that cannot be opened is logged, and ChildProcess::stop then ends this process without asking.
+ */
+void listenForStop();
+
+/// Whether the system has asked this process to stop since listenForStop() was called.
+bool stopRequested();
+
 } // namespace Vkm::Platform
