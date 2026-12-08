@@ -27,12 +27,15 @@ if(VKM_PLATFORM_PROFILER AND NOT TARGET TracyClient)
         "before add_subdirectory(vkmPlatform); see README.md.")
 endif()
 
+# GLFW: a consumer brings none of its own.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/modules)
+
 file(GLOB_RECURSE _vkm_platform_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vkm_platform/*.cpp)
 
 add_library(${PROJECT_NAME} STATIC ${_vkm_platform_sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# The repository's root, above vkm_platform/, so an include names the library: "vkm_platform/<area>/<header>.h". The library's own headers are in vkm_platform/detail/, which no consumer includes.
+# The include folder is the repository's root, so an include names the library: "vkm_platform/window/window.h". No consumer includes vkm_platform/detail/.
 target_include_directories(${PROJECT_NAME} PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:include>
@@ -44,8 +47,10 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 
+# GLFW is linked privately, so a consumer compiles against it only when it links glfw itself (glfw_api.h). The link still reaches whatever links this static library.
 find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE
+    glfw
     Threads::Threads    # the pool, and a child process's reader
 )
 
