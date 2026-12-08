@@ -87,4 +87,4 @@ Each is under `vkm_platform/`; the library's own headers are under `vkm_platform
 
 ## License
 
-vkmPlatform is source-available under the [vkmEngine License](LICENSE), the engine's own, which holds for each vkm library used alone.
+vkmPlatform is source-available under the [vkmEngine License](LICENSE), the engine's own, which holds for each vkm library used alone. [CONTRIBUTING.md](CONTRIBUTING.md) says how a change is shared.
