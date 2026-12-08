@@ -14,8 +14,19 @@ target_link_libraries(vkm_platform_tests PRIVATE
 set_target_properties(vkm_platform_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_log>)
 target_compile_definitions(vkm_platform_tests PRIVATE
     VKM_TEST_SUITE="vkm_platform"
+    VKM_TEST_LISTENER="$<TARGET_FILE_NAME:vkm_platform_test_listener>"
     VKM_TEST_EXECUTABLE="$<TARGET_FILE_NAME:vkm_platform_tests>"
 )
+
+# A program the suite starts and stops, beside the suite: there it finds the libraries the suite does. A test runs a copy of it from a folder of its own, so its rpath stays absolute whatever the consumer asks: $ORIGIN would name the copy's folder.
+add_executable(vkm_platform_test_listener ${CMAKE_CURRENT_SOURCE_DIR}/fixture/listener.cpp)
+target_link_libraries(vkm_platform_test_listener PRIVATE ${PROJECT_NAME})
+set_target_properties(vkm_platform_test_listener PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_platform_tests>
+    BUILD_RPATH_USE_ORIGIN   OFF
+    BUILD_WITH_INSTALL_RPATH OFF
+)
+add_dependencies(vkm_platform_tests vkm_platform_test_listener)
 
 # Every test the binary lists becomes a ctest when ctest runs: a test added is a test run, with no list to keep.
 vkm_discover_tests(vkm_platform_tests vkm_platform)
@@ -27,12 +38,15 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
+        "linux/close_range.h in child_process.cpp"
         "linux/futex.h in thread_pool.cpp"
-        "fcntl.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "fcntl.h|poll.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
 vkm_test_consumer("vkm_platform: a consumer adds it after vkm_log, and without it it stops and says so" ${PROJECT_NAME}
     REQUIRES vkm_log
 )
 
 # The suite's own code is held to the library's warnings.
-target_compile_options(vkm_platform_tests PRIVATE ${_vkm_platform_warnings})
+foreach(_target vkm_platform_tests vkm_platform_test_listener)
+    target_compile_options(${_target} PRIVATE ${_vkm_platform_warnings})
+endforeach()
