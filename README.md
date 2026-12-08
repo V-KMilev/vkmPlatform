@@ -1,0 +1,46 @@
+# vkmPlatform
+
+The machine a game runs on, for Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
+
+## Conventions
+
+- **A call its header rules out is a caller's error,** asserted, saying why. Where asserts do not run it is refused: it changes nothing, answers empty or false, and logs why at Error, in its assert's words.
+- **Text is UTF-8**, a path's too. On Windows, where `std::filesystem` and the system's narrow calls read text by the code page, a program runs with the UTF-8 one (`activeCodePage` in its manifest).
+
+`docs/how-it-works.md` says what each piece does, and why.
+
+## Requirements
+
+C++17, GCC 15.2 or Clang 21.1.8, CMake 3.28: the versions CI builds with, from `ci/toolchain.json`; through `g++` or `clang++` (clang-cl is refused), on Linux or on Windows.
+
+## Use
+
+Add it as a submodule and `add_subdirectory` it after the one target it requires: `vkm_log`, which it logs through. The build stops with the reason when it is missing.
+
+```
+git submodule add https://github.com/V-KMilev/vkmPlatform.git modules/vkmPlatform
+```
+
+The library is `vkm_platform`, static and position-independent, for linking into a library of the consumer's own. Headers are included by the library's folder: `#include "vkm_platform/<area>/<header>.h"`; everything is in `Vkm::Platform`.
+
+| Option                     | Default | What                                                                              |
+|----------------------------|---------|-----------------------------------------------------------------------------------|
+| `VKM_PLATFORM_BUILD_TESTS` | `OFF`   | Builds `vkm_platform_tests`: each test a CTest of its own, labeled `vkm_platform` |
+
+Its asserts follow vkmLog's one switch, `VKM_LOG_ASSERTS`, and otherwise the build type.
+
+## What it holds
+
+| Header          | What                                           |
+|-----------------|------------------------------------------------|
+| `windows_api.h` | The Windows headers, for the library's sources |
+
+Each is under `vkm_platform/`.
+
+## Tests
+
+`tests/` holds the library's own suite, built with `VKM_PLATFORM_BUILD_TESTS` on [vkmTest](https://github.com/V-KMilev/vkmTest), whose target `vkm_test` the consumer adds first: each test is `TEST("what works")` in `tests/<topic>.cpp`, a CTest named `vkm_platform: <what works>` and run in a process of its own, so `ctest -L vkm_platform` runs them in the tree of a consumer that calls `enable_testing()`, with `-C <config>` under a multi-config generator. Beside them, CTests of the library as a consumer builds it: its includes and its CMake.
+
+## License
+
+vkmPlatform is source-available under the [vkmEngine License](LICENSE), the engine's own, which holds for each vkm library used alone.
