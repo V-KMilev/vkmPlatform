@@ -2,6 +2,10 @@
 
 What each piece of the platform does, and why: the API is in the headers, and this page is how it works behind them.
 
+## The frame pacer
+
+A frame is paced from the last frame's deadline, not from its own start, or the present and the events between frames would add to every period and the cadence would run slow. An overrun restarts the pace from now: a stall is not paid back with short frames. The pacer sleeps all but the last millisecond and spins that, since a sleep wakes late. It is the loop's own, apart from any window: a program with none, as a server, paces its frames the same way. On Windows it asks for a 1 ms scheduler tick for the process while it lives, which the host's own sleeps wake on too, and sleeps on a high-resolution waitable timer, as Windows 11 may hold a window-owning process's plain sleeps to the 15.6 ms tick while none of its windows is seen or heard. Where the timer is refused it says so, once, and sleeps plainly.
+
 ## Threads
 
 The pool is made on first use, sized as the README's conventions say by the cores of the process's affinity, which leaves the process's other threads room. On Linux that is the main thread's, as `taskset` sets a process's, so the size is the same whichever thread uses the pool first. Where the system names no cores, the logical CPUs size it, and a warning says so. `startPool()` makes it instead, before that use, with the workers its caller names: a tool that has the machine to itself, whose SMT siblings each take a share of a batch of work. Made, the pool is never sized again, as its workers are running what was sized for them.
