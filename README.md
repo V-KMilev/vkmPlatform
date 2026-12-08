@@ -1,6 +1,6 @@
 # vkmPlatform
 
-The machine a game runs on: a frame pacer; one thread pool; where the system keeps the executable and a user's files; and a two-GPU laptop's discrete GPU asked for. Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
+The machine a game runs on: a frame pacer; one thread pool; a claim on a file; where the system keeps the executable and a user's files; and a two-GPU laptop's discrete GPU asked for. Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
 
 ## Conventions
 
@@ -37,6 +37,7 @@ Its asserts follow vkmLog's one switch, `VKM_LOG_ASSERTS`, and otherwise the bui
 |---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `time/frame_pacer.h`      | `FramePacer`: a loop's frames held to a rate                                                                                                                                 |
 | `threading/thread_pool.h` | `parallelFor`, `parallelGrain`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
+| `process/file_lock.h`     | `FileLock`: an exclusive claim on a file, refused to a second and let go when its process ends                                                                               |
 | `process/this_process.h`  | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`                                                                                  |
 | `process/discrete_gpu.h`  | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`, for an executable's `main.cpp`                                                                                                         |
 | `windows_api.h`           | The Windows headers, for the library's sources                                                                                                                               |

@@ -27,7 +27,7 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
         "linux/futex.h in thread_pool.cpp"
-        "sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "fcntl.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
         "tracy/Tracy.hpp in profile.h"
 )
 vkm_test_consumer("vkm_platform: a project can add the library, and is told when vkm_log is missing" ${PROJECT_NAME}

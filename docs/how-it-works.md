@@ -22,6 +22,8 @@ The pool is made on first use, sized as the README's conventions say by the core
 
 ## Processes
 
+**A file's claim** (`FileLock`) is a lock the system holds, taken without waiting, on a file it creates if missing: `flock` on Linux, `LockFileEx` on Windows. A Windows lock is mandatory, so it is on one byte past any end a file reaches: on a byte a read or a write reached, it would refuse them to every other handle, the process's own too, and a log claimed could not be written. A second claim, from this process or another, is refused, and the system lets a claim go when its process ends, however it ends, so a crash leaves none behind. The file is not inherited by a child process.
+
 **This process.** `executableDir` is asked of the system (`/proc/self/exe`, `GetModuleFileNameW`). Where the system keeps a user's configuration and state is read from the environment on each call (`%APPDATA%` and `%LOCALAPPDATA%`; `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME`, else under `$HOME`), wide on Windows, a path's own form there, so nothing is converted whatever the code page; a relative XDG folder is ignored, as the XDG Base Directory spec asks. `attachParentConsole` lets a Windows GUI executable print to the console it was started from.
 
 `userDocumentsDir` is Windows' Documents as the shell names it (`SHGetKnownFolderPath`), so a folder its owner moved, as to a synced drive, is found where it is; on Linux it is the home folder.
