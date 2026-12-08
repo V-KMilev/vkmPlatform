@@ -1,9 +1,10 @@
 # vkmPlatform
 
-The machine a game runs on, for Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
+The machine a game runs on: one thread pool. Windows and Linux. The Windows headers are inside it: no public header reaches them but their one door, `windows_api.h`.
 
 ## Conventions
 
+- **One pool, one worker fewer than the physical cores** the process may run on, SMT siblings counted once, as the thread that calls `parallelFor` runs a share too. A process that is one batch of work, as a tool's is, sizes it before its first use instead: `startPool(logicalCpuCount() - 1)` has every logical CPU work.
 - **A call its header rules out is a caller's error,** asserted, saying why. Where asserts do not run it is refused: it changes nothing, answers empty or false, and logs why at Error, in its assert's words.
 - **Text is UTF-8**, a path's too. On Windows, where `std::filesystem` and the system's narrow calls read text by the code page, a program runs with the UTF-8 one (`activeCodePage` in its manifest).
 
@@ -11,7 +12,7 @@ The machine a game runs on, for Windows and Linux. The Windows headers are insid
 
 ## Requirements
 
-C++17, GCC 15.2 or Clang 21.1.8, CMake 3.28: the versions CI builds with, from `ci/toolchain.json`; through `g++` or `clang++` (clang-cl is refused), on Linux or on Windows.
+C++17, GCC 15.2 or Clang 21.1.8, CMake 3.28: the versions CI builds with, from `ci/toolchain.json`; through `g++` or `clang++` (clang-cl is refused), on Linux or on Windows. On Linux it links the thread library; on Windows `synchronization`.
 
 ## Use
 
@@ -31,9 +32,10 @@ Its asserts follow vkmLog's one switch, `VKM_LOG_ASSERTS`, and otherwise the bui
 
 ## What it holds
 
-| Header          | What                                           |
-|-----------------|------------------------------------------------|
-| `windows_api.h` | The Windows headers, for the library's sources |
+| Header                    | What                                                                                                                                                                         |
+|---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `threading/thread_pool.h` | `parallelFor`, `parallelGrain`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
+| `windows_api.h`           | The Windows headers, for the library's sources                                                                                                                               |
 
 Each is under `vkm_platform/`.
 
