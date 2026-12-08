@@ -24,9 +24,15 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
     ALLOW
         "vkm_log/.*"
         "windows.h in windows_api.h"
+        "linux/futex.h in thread_pool.cpp"
+        "sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "tracy/Tracy.hpp in profile.h"
 )
 vkm_test_consumer("vkm_platform: a project can add the library, and is told when vkm_log is missing" ${PROJECT_NAME}
     REQUIRES vkm_log
+)
+vkm_test_calls("vkm_platform: the library calls Tracy only when its profiler is on" ${PROJECT_NAME} "[Tt]racy"
+    CALLED ${VKM_PLATFORM_PROFILER}
 )
 
 target_compile_options(vkm_platform_tests PRIVATE ${_vkm_platform_warnings})

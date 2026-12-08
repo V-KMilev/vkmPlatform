@@ -19,6 +19,14 @@ if(NOT TARGET vkm_log)
         "add_subdirectory(vkmPlatform); see README.md.")
 endif()
 
+option(VKM_PLATFORM_PROFILER "The pool's pieces, tasks and joins as Tracy zones; needs the consumer's TracyClient target" OFF)
+
+if(VKM_PLATFORM_PROFILER AND NOT TARGET TracyClient)
+    message(FATAL_ERROR
+        "VKM_PLATFORM_PROFILER needs the target 'TracyClient', which the consuming project must add "
+        "before add_subdirectory(vkmPlatform); see README.md.")
+endif()
+
 file(GLOB_RECURSE _vkm_platform_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vkm_platform/*.cpp)
 
 add_library(${PROJECT_NAME} STATIC ${_vkm_platform_sources})
@@ -35,6 +43,18 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 )
 
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
+
+find_package(Threads REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    Threads::Threads    # the pool
+)
+
+# Nothing else the library links pulls this in: synchronization for the pool's workers to sleep on a word.
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        synchronization
+    )
+endif()
 
 # Clang also checks the doc blocks, so a @param that names no parameter is an error.
 set(_vkm_platform_warnings
@@ -54,6 +74,11 @@ target_compile_options(${PROJECT_NAME} PRIVATE ${_vkm_platform_warnings})
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     VKM_LOG_SUFFIX="VKM-PLATFORM"
 )
+
+if(VKM_PLATFORM_PROFILER)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE VKM_PLATFORM_PROFILER=1)
+    target_link_libraries(${PROJECT_NAME} PRIVATE TracyClient)
+endif()
 
 option(VKM_PLATFORM_BUILD_TESTS "Build the vkm_platform test suite" OFF)
 if(VKM_PLATFORM_BUILD_TESTS)
