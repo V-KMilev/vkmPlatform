@@ -529,7 +529,7 @@ TEST("after shutdown, parallelFor and a batch run on their caller alone and a ba
 }
 
 TEST("a batch queued and waited for allocates nothing") {
-    // Every worker started first, so a worker's start is not counted as a batch's.
+    // Every worker started first: each makes its crash stack as it starts, which is the worker's, not a batch's.
     const size_t threads = workerCount() + 1;
     std::atomic<size_t> running{0};
     std::atomic<size_t> met{0};

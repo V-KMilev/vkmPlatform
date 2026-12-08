@@ -54,9 +54,10 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
+        "dbghelp.h in failure.cpp"
         "linux/close_range.h in child_process.cpp"
         "linux/futex.h in thread_pool.cpp"
-        "dlfcn.h|fcntl.h|poll.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "dlfcn.h|execinfo.h|fcntl.h|link.h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
 set(_doors "vkm_platform: no public header but glfw_api.h includes glfw_api.h or windows_api.h")
 add_test(NAME "${_doors}"

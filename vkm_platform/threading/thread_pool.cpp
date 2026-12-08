@@ -35,6 +35,7 @@
 #include "vkm_log/assert.h"
 #include "vkm_log/logger.h"
 
+#include "vkm_platform/detail/crash_stack.h"
 #include "vkm_platform/windows_api.h"
 
 namespace Vkm::Platform {
@@ -225,6 +226,8 @@ Pool::Pool(size_t workers) {
     for (size_t started = 0; started < workers; ++started) {
         try {
             m_workers.emplace_back([this] {
+                // Ended as the thread ends, after one a task's reportCrashes made here: thread-locals end in the reverse of their making.
+                thread_local const CrashStack t_kept;
                 work();
                 leave();
             });

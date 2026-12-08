@@ -1,4 +1,4 @@
-// Processes: a child program, a dynamic library and its copy, a file's claim, this process's folders and its stop.
+// Processes: a child program, a dynamic library and its copy, a file's claim, this process's folders and its stop, a crash's report and a failure's message.
 
 #include <algorithm>
 #include <cerrno>
@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -18,10 +19,13 @@
     #include "vkm_platform/windows_api.h"
 #else
     #include <atomic>
+    #include <climits>
     #include <cstddef>
     #include <dlfcn.h>
+    #include <fcntl.h>
     #include <fstream>
     #include <iterator>
+    #include <link.h>
     #include <linux/filter.h>
     #include <linux/seccomp.h>
     #include <poll.h>
@@ -31,14 +35,21 @@
     #include <sys/resource.h>
     #include <sys/stat.h>
     #include <sys/syscall.h>
+    #include <sys/time.h>
     #include <sys/wait.h>
     #include <unistd.h>
 #endif
 
+#include "vkm_log/assert.h"
+#include "vkm_log/log_file.h"
+#include "vkm_log/logger.h"
+
+#include "vkm_platform/detail/crash_stack.h"
 #include "vkm_platform/detail/stop_event.h"
 #include "vkm_platform/process/child_process.h"
 #include "vkm_platform/process/discrete_gpu.h"
 #include "vkm_platform/process/dynamic_library.h"
+#include "vkm_platform/process/failure.h"
 #include "vkm_platform/process/file_lock.h"
 #include "vkm_platform/process/this_process.h"
 
@@ -162,6 +173,71 @@ std::string outputUntil(ChildProcess& child, const std::string& text) {
     });
     return output + child.takeOutput();
 }
+
+std::string reportIn(const fs::path& folder) {
+    std::vector<fs::path> reports;
+    std::error_code error;
+    for (const fs::directory_entry& entry : fs::directory_iterator(folder, error)) {
+        const std::string name = entry.path().filename().string();
+        const bool found = name.rfind("crash-", 0) == 0 && entry.path().extension() == ".txt";
+        if (found) reports.push_back(entry.path());
+    }
+    return reports.size() == 1 ? Vkm::Test::readText(reports.front()) : std::string();
+}
+
+std::string frameLine(const std::string& report, size_t index) {
+    const std::string mark = "#" + std::to_string(index) + " ";
+    const size_t at = report.find(mark);
+    if (at == std::string::npos) return {};
+    return report.substr(at, report.find('\n', at) - at);
+}
+
+std::optional<uintptr_t> frameAddress(const std::string& report, size_t index) {
+    const std::string line = frameLine(report, index);
+    if (line.empty()) return std::nullopt;
+    return static_cast<uintptr_t>(std::strtoull(line.c_str() + line.find(' ') + 1, nullptr, 16));
+}
+
+uintptr_t inModule(const DynamicLibrary& library, const char* symbol) {
+    void* const address = library.symbol(symbol);
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        static_cast<LPCWSTR>(address),
+        &module
+    );
+    return reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(module);
+#else
+    Dl_info   found{};
+    link_map* module = nullptr;
+    dladdr1(address, &found, reinterpret_cast<void**>(&module), RTLD_DL_LINKMAP);
+    return reinterpret_cast<uintptr_t>(address) - module->l_addr;
+#endif
+}
+
+/// Where the fixture library's function @p symbol ends, as inModule names addresses: by its size on Linux; on Windows, which keeps no size, where the next function the library exports starts, or UINTPTR_MAX past the last.
+uintptr_t functionEnd(const DynamicLibrary& library, const char* symbol) {
+    const uintptr_t start = inModule(library, symbol);
+#if defined(_WIN32)
+    uintptr_t next = UINTPTR_MAX;
+    for (const char* other : {"vkmFixtureAnswer", "vkmFixtureCrash", "vkmFixtureCrashWild", "vkmFixtureCallNull",
+                              "vkmFixtureCallStray", "vkmFixtureCallData", "vkmFixtureOverflow", "vkmFixtureCrashAtUnload"}) {
+        const uintptr_t at = inModule(library, other);
+        if (at > start) next = std::min(next, at);
+    }
+    return next;
+#else
+    Dl_info found{};
+    void*   entry = nullptr;
+    dladdr1(library.symbol(symbol), &found, &entry, RTLD_DL_SYMENT);
+    return entry ? start + static_cast<const ElfW(Sym)*>(entry)->st_size : UINTPTR_MAX;
+#endif
+}
+
+/// The note a report ends with where its stack goes deeper than it reads, and the one where its text is cut.
+const std::string DEEPER = "The stack goes on below: a report reads its top 64 frames.\n";
+const std::string CUT    = "The report is cut here: it holds 32 KiB of text.\n";
 
 #if !defined(_WIN32)
 std::ptrdiff_t descriptorCount() {
@@ -1334,6 +1410,637 @@ TEST("a process that cannot hear a parent's stop says so") {
     CHECK(Vkm::Test::logText().find("ChildProcess::stop") != std::string::npos);
 #else
     Vkm::Test::skip("a parent's stop is SIGTERM here, which nothing keeps from a process");
+#endif
+}
+
+TEST("a crash leaves a report in the folder given: what it said of itself, what crashed, and the stack from the crashing function") {
+    const fs::path folder  = scratch() / "reports" / "made";
+    const fs::path library = builtLibrary();
+    const char*    symbol  = "vkmFixtureCrash";
+    ChildProcess child;
+    const std::vector<std::string> arguments = {"crash", folder.string(), library.string(), symbol};
+    REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, arguments));
+    runToExit(child);
+    REQUIRE(!child.running());
+    CHECK(child.exitCode() != 0);
+    CHECK(child.exitCode() != 7);
+
+    const std::string report = reportIn(folder);
+    REQUIRE(!report.empty());
+    CHECK(report.rfind("The suite's listener, crashing\n", 0) == 0);
+    // The fixture reaches for a null pointer.
+    const auto says = [&](const std::string& text) { return report.find(text) != std::string::npos; };
+    const std::string atNull = ", at memory 0x0000000000000000\n";
+#if defined(_WIN32)
+    CHECK(says("Crashed: an access violation (memory it may not reach)" + atNull));
+    bool dumped = false;
+    for (const fs::directory_entry& entry : fs::directory_iterator(folder)) {
+        dumped = dumped || entry.path().extension() == ".dmp";
+    }
+    CHECK(dumped);
+#else
+    CHECK(says("Crashed: SIGSEGV (memory it may not reach)" + atNull));
+#endif
+
+    // The top frame is the crashing function, in the library it is in, at an address its symbols read.
+    DynamicLibrary loaded;
+    REQUIRE(loaded.load(library));
+    const uintptr_t crashing = inModule(loaded, symbol);
+    const uintptr_t ends     = functionEnd(loaded, symbol);
+    const auto top = frameAddress(report, 0);
+    REQUIRE(top.has_value());
+    REQUIRE(ends != UINTPTR_MAX);
+    CHECK(*top >= crashing);
+    CHECK(*top < ends);
+    // A stack far short of the frames a report reads, in a text far short of its room.
+    CHECK(!says(DEEPER));
+    CHECK(!says(CUT));
+    CHECK(frameLine(report, 0).find(library.filename().string()) != std::string::npos);
+    // Once: the handler's own frames, above it, are left out, and the crashing function is not listed again below them.
+    const std::string name = library.filename().string();
+    CHECK(report.find(name, report.find(name) + 1) == std::string::npos);
+    // Its callers below it: the listener, and what started it. Where they are missing the report is shown, as the walk of the stack is what it holds.
+    if (frameLine(report, 2).empty()) Vkm::Test::fail(__FILE__, __LINE__, "no frame #2 below the crashing function, in the report:\n" + report);
+}
+
+TEST("a crash in a library deeper in a tree than MAX_PATH names the library whole") {
+    // Past Windows' 260 characters, where a name read into MAX_PATH loses its end: the file's name.
+    fs::path deep = scratch();
+    while (deep.string().size() < 300) deep /= "a_folder_further_down";
+    const DeepCopy copy(Vkm::Platform::executableDir() / VKM_TEST_MODULE, deep);
+    const fs::path& library = copy.path();
+    const fs::path folder = scratch() / "reports";
+
+    ChildProcess child;
+    const std::vector<std::string> arguments = {"crash", folder.string(), library.string(), "vkmFixtureCrash"};
+    REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, arguments));
+    runToExit(child);
+    REQUIRE(!child.running());
+#if defined(_WIN32)
+    // 6: the listener could not load it, as Windows loads no library past MAX_PATH where long paths are off.
+    if (child.exitCode() == 6) Vkm::Test::skip("this system loads no library past MAX_PATH");
+#endif
+    CHECK(frameLine(reportIn(folder), 0).find(library.filename().string()) != std::string::npos);
+}
+
+TEST("a call to where no code is, through a null, a stray or a data pointer, leaves a report of the call, which says no frame below it is read") {
+    const fs::path library = builtLibrary();
+    DynamicLibrary loaded;
+    REQUIRE(loaded.load(library));
+    for (const char* symbol : {"vkmFixtureCallNull", "vkmFixtureCallStray", "vkmFixtureCallData"}) {
+        const fs::path folder = scratch() / symbol;
+        ChildProcess child;
+        const std::vector<std::string> arguments = {"crash", folder.string(), library.string(), symbol};
+        REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, arguments));
+        runToExit(child);
+        REQUIRE(!child.running());
+
+        const std::string report = reportIn(folder);
+        if (std::strcmp(symbol, "vkmFixtureCallData") != 0) {
+            CHECK(frameLine(report, 0).find(" in no module") != std::string::npos);
+        }
+        // The call that went there, in the function that made it, and nothing below it.
+        const uintptr_t calling = inModule(loaded, symbol);
+        const uintptr_t ends    = functionEnd(loaded, symbol);
+        const auto below = frameAddress(report, 1);
+        REQUIRE(below.has_value());
+        REQUIRE(ends != UINTPTR_MAX);
+        CHECK(*below >= calling);
+        CHECK(*below < ends);
+        CHECK(frameLine(report, 1).find(library.filename().string()) != std::string::npos);
+        CHECK(frameLine(report, 2).empty());
+        CHECK(report.find("the frames below it are not read") != std::string::npos);
+    }
+}
+
+TEST("a stack overflow, on the thread that asked for reports or on a pool worker's, leaves a report") {
+#if defined(_WIN32)
+    // Wine leaves an overflow's handler one page, whatever the thread's guarantee asks for.
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) Vkm::Test::skip("Wine keeps no stack for an overflow's report");
+#endif
+    const fs::path library = builtLibrary();
+    for (const char* where : {"caller", "worker"}) {
+        const fs::path folder = scratch() / where;
+        ChildProcess child;
+        const std::vector<std::string> arguments = {"overflow", folder.string(), library.string(), where};
+        REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, arguments));
+        runToExit(child);
+        CHECK(!child.running());
+        CHECK(child.exitCode() != 7);
+        const std::string report = reportIn(folder);
+#if defined(_WIN32)
+        CHECK(report.find("Crashed: a stack overflow") != std::string::npos);
+#else
+        CHECK(report.find("Crashed: SIGSEGV") != std::string::npos);
+#endif
+        // Its frames name the library the overflow is in: on Windows by its file alone.
+        CHECK(report.find(library.filename().string()) != std::string::npos);
+        // Far deeper than a report reads, which it says after the frames it read.
+        CHECK(report.find(DEEPER) != std::string::npos);
+    }
+}
+
+TEST("a report whose text outgrows its room says where it is cut, after what crashed and the stack's top") {
+#if defined(_WIN32)
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) Vkm::Test::skip("Wine keeps no stack for an overflow's report");
+#endif
+    // An overflow in a library whose path is thousands of characters long: each of the frames read names it, far past a report's 32 KiB.
+    fs::path deep = scratch();
+    while (deep.string().size() < 3000) deep /= std::string(100, 'f');
+    const DeepCopy copy(Vkm::Platform::executableDir() / VKM_TEST_MODULE, deep);
+    const fs::path& library = copy.path();
+    const fs::path folder = scratch() / "reports";
+
+    ChildProcess child;
+    REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"overflow", folder.string(), library.string()}));
+    runToExit(child);
+    REQUIRE(!child.running());
+#if defined(_WIN32)
+    // 6: the listener could not load it, as Windows loads no library past MAX_PATH where long paths are off.
+    if (child.exitCode() == 6) Vkm::Test::skip("this system loads no library past MAX_PATH");
+#endif
+    const std::string report = reportIn(folder);
+    CHECK(report.find("Crashed: ") != std::string::npos);
+    CHECK(report.find(library.filename().string()) != std::string::npos);
+    REQUIRE(report.size() > DEEPER.size() + CUT.size());
+    CHECK(report.compare(report.size() - DEEPER.size() - CUT.size(), std::string::npos, DEEPER + CUT) == 0);
+}
+
+TEST("a crash ends the process as it would have ended it, and an abort leaves a report too") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crashes are signals here, raised in a fork");
+#else
+    const fs::path library = builtLibrary();
+    const auto crashes = [&](const fs::path& folder, const char* how) {
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child == 0) {
+            Vkm::Platform::reportCrashes(folder, "a child of the suite");
+            DynamicLibrary loaded;
+            if (!loaded.load(library)) _exit(6);
+            if (std::strcmp(how, "abort") == 0) std::abort();
+            reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrash"))();
+            _exit(7);
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        return WIFSIGNALED(status) ? WTERMSIG(status) : -1;
+    };
+
+    CHECK(crashes(scratch() / "segv", "segv") == SIGSEGV);
+    CHECK(reportIn(scratch() / "segv").find("Crashed: SIGSEGV") != std::string::npos);
+
+    CHECK(crashes(scratch() / "abort", "abort") == SIGABRT);
+    CHECK(reportIn(scratch() / "abort").find("Crashed: SIGABRT") != std::string::npos);
+#endif
+}
+
+TEST("a crash stack ending gives its thread back the alternate stack it had, which a sanitizer's runtime unmaps as the thread ends") {
+#if defined(_WIN32)
+    Vkm::Test::skip("a crash stack on Windows is the thread's guarantee, kept for its life");
+#else
+    // On a thread of its own, whose stack this test may change; checked, not required, as a throw would end the suite.
+    std::thread([] {
+        static char s_own[64 * 1024];
+        stack_t own{};
+        own.ss_sp   = s_own;
+        own.ss_size = sizeof(s_own);
+        CHECK(sigaltstack(&own, nullptr) == 0);
+        {
+            const Vkm::Platform::CrashStack kept;
+            stack_t now{};
+            CHECK(sigaltstack(nullptr, &now) == 0);
+            CHECK(now.ss_sp != s_own);
+        }
+        stack_t after{};
+        CHECK(sigaltstack(nullptr, &after) == 0);
+        CHECK(after.ss_sp == s_own);
+        CHECK(after.ss_size == sizeof(s_own));
+        // None again before the thread ends, or a sanitizer's runtime would unmap this one.
+        own.ss_flags = SS_DISABLE;
+        sigaltstack(&own, nullptr);
+    }).join();
+#endif
+}
+
+TEST("a crash on a second thread while the first's report is written waits: the report is whole, and the first's signal ends the process") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crashes are signals here, raised in a fork");
+#else
+    const fs::path library = builtLibrary();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        // A tick each 10 ms, as a sampling profiler's, on the second crash's thread alone, cuts short each wait it lands in; past 20 s one ends the child rather than the suite's wait.
+        struct sigaction tick{};
+
+        tick.sa_handler = [](int) {
+            static volatile sig_atomic_t s_ticks = 0;
+            s_ticks = s_ticks + 1;
+            if (s_ticks > 2000) _exit(9);
+        };
+        tick.sa_flags = SA_RESTART;
+        sigemptyset(&tick.sa_mask);
+        sigaction(SIGALRM, &tick, nullptr);
+        sigset_t ticks;
+        sigemptyset(&ticks);
+        sigaddset(&ticks, SIGALRM);
+        pthread_sigmask(SIG_BLOCK, &ticks, nullptr);
+        const itimerval every{{0, 10000}, {0, 10000}};
+        setitimer(ITIMER_REAL, &every, nullptr);
+        Vkm::Platform::reportCrashes(scratch() / "two", "a child of the suite");
+        DynamicLibrary loaded;
+        if (!loaded.load(library)) _exit(6);
+        // A log of the child's own, whose writer thread a fork does not bring, held on a console nobody reads: the first crash's report waits out flushAtCrash's bound. Its pipe is a page, the least one holds, which the lines below outgrow on any system.
+        int console[2];
+        if (pipe(console) != 0 || fcntl(console[1], F_SETPIPE_SZ, 1) < 0 || dup2(console[1], STDERR_FILENO) < 0) _exit(5);
+        Vkm::Log::close();
+        if (!Vkm::Log::open(scratch() / "two.log", "VKM-TESTS", Vkm::Log::Level::Info)) _exit(4);
+        const std::string padding(100, '.');
+        for (size_t line = 0; line < Vkm::Log::QUEUE_BYTES / 2 / 100; ++line) LOG_INFO("%s", padding.c_str());
+        std::thread([ticks] {
+            pthread_sigmask(SIG_UNBLOCK, &ticks, nullptr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::abort();
+        }).detach();
+        reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrash"))();
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGSEGV);
+    const std::string report = reportIn(scratch() / "two");
+    CHECK(report.find("Crashed: SIGSEGV") != std::string::npos);
+    CHECK(report.find("may be missing") != std::string::npos);
+    CHECK(report.find("#0 ") != std::string::npos);
+#endif
+}
+
+TEST("a crash on a second thread while the first's report is stuck, as on the loader's lock that crash holds, ends the process ten seconds on") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crashes are signals here, raised in a fork");
+#else
+    const fs::path library = builtLibrary();
+    std::fflush(nullptr);
+    const auto began  = std::chrono::steady_clock::now();
+    const pid_t child = fork();
+    if (child == 0) {
+        // A tick each 10 ms, as a sampling profiler's, on the second crash's thread alone, cuts short each wait it lands in, and the second crash still waits ten seconds in all; past 30 s one ends the child rather than the suite's wait.
+        struct sigaction tick{};
+
+        tick.sa_handler = [](int) {
+            static volatile sig_atomic_t s_ticks = 0;
+            s_ticks = s_ticks + 1;
+            if (s_ticks > 3000) _exit(9);
+        };
+        tick.sa_flags = SA_RESTART;
+        sigemptyset(&tick.sa_mask);
+        sigaction(SIGALRM, &tick, nullptr);
+        Vkm::Platform::reportCrashes(scratch() / "stuck", "a child of the suite");
+        DynamicLibrary loaded;
+        if (!loaded.load(library)) _exit(6);
+        reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrashAtUnload"))();
+        // The first crash, while the unload below holds the loader's lock its report asks for; its thread starts with the ticks blocked.
+        sigset_t ticks;
+        sigemptyset(&ticks);
+        sigaddset(&ticks, SIGALRM);
+        pthread_sigmask(SIG_BLOCK, &ticks, nullptr);
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::abort();
+        }).detach();
+        pthread_sigmask(SIG_UNBLOCK, &ticks, nullptr);
+        const itimerval every{{0, 10000}, {0, 10000}};
+        setitimer(ITIMER_REAL, &every, nullptr);
+        loaded.unload();
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGSEGV);
+    // The second crash, a second into the unload, waited its ten seconds, and no more.
+    const auto took = std::chrono::steady_clock::now() - began;
+    CHECK(took >= std::chrono::seconds(11));
+    CHECK(took < std::chrono::seconds(15));
+    // Stuck as it reads the stack, the first's report still says what crashed.
+    CHECK(reportIn(scratch() / "stuck").find("Crashed: SIGABRT") != std::string::npos);
+#endif
+}
+
+TEST("a crash and an abort are handed, once, to what handled them before, which ends the process") {
+    const fs::path library = builtLibrary();
+    const std::vector<std::vector<std::string>> ways = {
+        {"crash", (scratch() / "crashed").string(), library.string(), "vkmFixtureCrash", "handed"},
+        {"abort", (scratch() / "aborted").string(), "handed"},
+    };
+    for (const std::vector<std::string>& arguments : ways) {
+        ChildProcess child;
+        REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, arguments));
+        runToExit(child);
+        REQUIRE(!child.running());
+        CHECK(child.exitCode() != 0);
+        CHECK(child.answer() == "handed on\n");
+        CHECK(reportIn(arguments[1]).find("Crashed: ") != std::string::npos);
+    }
+}
+
+TEST("an abort leaves a report whose stack starts where the abort was raised, the handler's own frames left out") {
+    const fs::path folder = scratch() / "aborted";
+    ChildProcess child;
+    REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"abort", folder.string()}));
+    runToExit(child);
+    REQUIRE(!child.running());
+    CHECK(child.exitCode() != 0);
+
+    const std::string report = reportIn(folder);
+    CHECK(report.rfind("The suite's listener, aborting\n", 0) == 0);
+#if defined(_WIN32)
+    CHECK(report.find("Crashed: abort()") != std::string::npos);
+#else
+    CHECK(report.find("Crashed: SIGABRT") != std::string::npos);
+#endif
+    // Raised in the C runtime, which called abort's signal: the listener, whose handler wrote the report, comes below.
+    for (size_t index = 0; index < 2; ++index) {
+        const std::string line = frameLine(report, index);
+        CHECK(!line.empty());
+        CHECK(line.find(VKM_TEST_LISTENER) == std::string::npos);
+        CHECK(line.find(" in no module") == std::string::npos);
+    }
+}
+
+TEST("a fault is handed to the handler installed before as the system gave it, the memory it reached included") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crashes are signals here, raised in a fork");
+#else
+    const fs::path library = builtLibrary();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        // A hang ends the child rather than the suite's wait.
+        alarm(10);
+        struct sigaction before{};
+        before.sa_sigaction = [](int, siginfo_t* info, void*) {
+            _exit(info->si_code > 0 && !info->si_addr ? 3 : 4);
+        };
+        sigemptyset(&before.sa_mask);
+        before.sa_flags = SA_SIGINFO;
+        sigaction(SIGSEGV, &before, nullptr);
+        Vkm::Platform::reportCrashes(scratch() / "handed", "a child of the suite");
+        DynamicLibrary loaded;
+        if (!loaded.load(library)) _exit(6);
+        reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrash"))();
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 3);
+    CHECK(reportIn(scratch() / "handed").find("Crashed: SIGSEGV") != std::string::npos);
+#endif
+}
+
+TEST("a crash's report starts at the very instruction that crashed, where the system's context says it stopped") {
+#if !defined(__linux__) || !defined(__x86_64__)
+    Vkm::Test::skip("the context's instruction pointer is read here as x86-64's on Linux");
+#else
+    // Loaded before the fork, so the child has it at the suite's addresses.
+    DynamicLibrary loaded;
+    REQUIRE(loaded.load(builtLibrary()));
+    int stopped[2];
+    REQUIRE(pipe(stopped) == 0);
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        // A hang ends the child rather than the suite's wait.
+        alarm(10);
+        if (dup2(stopped[1], STDOUT_FILENO) < 0) _exit(5);
+        struct sigaction before{};
+
+        // Answers where the fault stopped, as the context the system gave has it.
+        before.sa_sigaction = [](int, siginfo_t*, void* context) {
+            const greg_t at = static_cast<const ucontext_t*>(context)->uc_mcontext.gregs[REG_RIP];
+            _exit(write(STDOUT_FILENO, &at, sizeof at) == static_cast<ssize_t>(sizeof at) ? 3 : 4);
+        };
+        sigemptyset(&before.sa_mask);
+        before.sa_flags = SA_SIGINFO;
+        sigaction(SIGSEGV, &before, nullptr);
+        Vkm::Platform::reportCrashes(scratch() / "exact", "a child of the suite");
+        reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrash"))();
+        _exit(7);
+    }
+    close(stopped[1]);
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 3);
+    greg_t at = 0;
+    const bool answered = read(stopped[0], &at, sizeof at) == static_cast<ssize_t>(sizeof at);
+    close(stopped[0]);
+    REQUIRE(answered);
+    // The report gives the address in the library's own file: the symbol's there, and how far past it the fault stopped.
+    const uintptr_t symbol = reinterpret_cast<uintptr_t>(loaded.symbol("vkmFixtureCrash"));
+    const auto top = frameAddress(reportIn(scratch() / "exact"), 0);
+    REQUIRE(top.has_value());
+    CHECK(*top == inModule(loaded, "vkmFixtureCrash") + (static_cast<uintptr_t>(at) - symbol));
+#endif
+}
+
+TEST("a crash's signal a process sent, as kill does, is reported with no memory: only a fault reaches for some") {
+#if defined(_WIN32)
+    Vkm::Test::skip("a signal a process sends is POSIX's");
+#else
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        Vkm::Platform::reportCrashes(scratch() / "sent", "a child of the suite");
+        kill(getpid(), SIGSEGV);
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGSEGV);
+    const std::string report = reportIn(scratch() / "sent");
+    CHECK(report.find("Crashed: SIGSEGV (memory it may not reach)\n") != std::string::npos);
+#endif
+}
+
+TEST("a crash's signal a process sent is handed to the handler installed before, though no fault comes again") {
+#if defined(_WIN32)
+    Vkm::Test::skip("a signal a process sends is POSIX's");
+#else
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        // A hang ends the child rather than the suite's wait.
+        alarm(10);
+        struct sigaction before{};
+
+        before.sa_sigaction = [](int, siginfo_t* info, void*) { _exit(info->si_code <= 0 ? 3 : 4); };
+        sigemptyset(&before.sa_mask);
+        before.sa_flags = SA_SIGINFO;
+        sigaction(SIGSEGV, &before, nullptr);
+        Vkm::Platform::reportCrashes(scratch() / "sent-handed", "a child of the suite");
+        kill(getpid(), SIGSEGV);
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 3);
+    CHECK(reportIn(scratch() / "sent-handed").find("Crashed: SIGSEGV") != std::string::npos);
+#endif
+}
+
+TEST("a fault the system gives no address, as x86-64 gives a wild pointer's, is reported with no memory") {
+#if !defined(__linux__) || !defined(__x86_64__)
+    Vkm::Test::skip("a general-protection fault's SI_KERNEL is Linux's on x86-64");
+#else
+    const fs::path library = builtLibrary();
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        Vkm::Platform::reportCrashes(scratch() / "wild", "a child of the suite");
+        DynamicLibrary loaded;
+        if (!loaded.load(library)) _exit(6);
+        reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrashWild"))();
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGSEGV);
+    const std::string report = reportIn(scratch() / "wild");
+    CHECK(report.find("Crashed: SIGSEGV (memory it may not reach)\n") != std::string::npos);
+#endif
+}
+
+TEST("a crash's report goes in the folder reportCrashes was given, though the working folder changed since") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crash is a signal here, raised in a fork");
+#else
+    fs::create_directories(scratch() / "moved");
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        fs::current_path(scratch());
+        Vkm::Platform::reportCrashes("relative", "a child of the suite");
+        fs::current_path(scratch() / "moved");
+        kill(getpid(), SIGSEGV);
+        _exit(7);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(reportIn(scratch() / "relative").find("Crashed: SIGSEGV") != std::string::npos);
+#endif
+}
+
+TEST("a report folder whose path leaves the longest report's name room takes reports, and one a character longer is said and takes none") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crash is a signal here, raised in a fork");
+#else
+    // In the longest path Linux opens: the folder, a separator, crash-<date>-<time>-<a 64-bit id>.txt and the path's end.
+    const size_t name    = std::string("crash-20261209-120000-").size() + 20 + std::string(".txt").size();
+    const size_t longest = PATH_MAX - 1 - name - 1;
+    for (const size_t length : {longest, longest + 1}) {
+        fs::path folder = scratch() / std::to_string(length);
+        while (folder.string().size() + 102 < length) folder /= std::string(100, 'f');
+        folder /= std::string(length - folder.string().size() - 1, 'g');
+        REQUIRE(folder.string().size() == length);
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child == 0) {
+            Vkm::Platform::reportCrashes(folder, "a child of the suite");
+            kill(getpid(), SIGSEGV);
+            _exit(7);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        REQUIRE(WIFSIGNALED(status));
+        CHECK((reportIn(folder).find("Crashed: SIGSEGV") != std::string::npos) == (length == longest));
+    }
+    CHECK(Vkm::Test::countInLog("its path leaves a report's name no room") == 1);
+#endif
+}
+
+TEST("a report keeps the first 16 KiB of what it is told of the program, the log saying when it cuts, and still says what crashed") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crash is a signal here, raised in a fork");
+#else
+    const std::string kept(16 * 1024, 'a');
+    for (const std::string& about : {kept, kept + std::string(100, 'b')}) {
+        const fs::path folder = scratch() / std::to_string(about.size());
+        std::fflush(nullptr);
+        const pid_t child = fork();
+        if (child == 0) {
+            Vkm::Platform::reportCrashes(folder, about);
+            kill(getpid(), SIGSEGV);
+            _exit(7);
+        }
+        int status = 0;
+        REQUIRE(waitpid(child, &status, 0) == child);
+        REQUIRE(WIFSIGNALED(status));
+        CHECK(reportIn(folder).rfind(kept + "\nCrashed: SIGSEGV", 0) == 0);
+    }
+    CHECK(Vkm::Test::countInLog("A crash report keeps the first 16384 bytes of the 16484") == 1);
+    CHECK(Vkm::Test::countInLog("A crash report keeps") == 1);
+#endif
+}
+
+TEST("crash reports asked for a second time stop the program, or without asserts are refused and said") {
+    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
+        Vkm::Platform::reportCrashes(scratch() / "first", "a child of the suite");
+        Vkm::Platform::reportCrashes(scratch() / "second", "a child of the suite");
+    });
+    CHECK(ended == (Vkm::Log::ASSERTS ? Vkm::Test::Ended::Stopped : Vkm::Test::Ended::Returned));
+    if (!Vkm::Log::ASSERTS) CHECK(Vkm::Test::countInLog("reportCrashes called a second time") == 1);
+    CHECK(!fs::exists(scratch() / "second"));
+}
+
+TEST("a line logged before a crash is in the log after it") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the crash is a signal here, raised in a fork");
+#else
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        // A log of the child's own, whose writer thread a fork does not bring, held on a console read a fifth of a second late: the line reaches the file before the process ends only if the crash waits for it. Its pipe is a page, the least one holds, which the lines below outgrow on any system.
+        int console[2];
+        if (pipe(console) != 0 || fcntl(console[1], F_SETPIPE_SZ, 1) < 0 || dup2(console[1], STDERR_FILENO) < 0) _exit(5);
+        std::thread([drained = console[0]] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            char bytes[4096];
+            while (read(drained, bytes, sizeof(bytes)) > 0) {}
+        }).detach();
+        Vkm::Log::close();
+        if (!Vkm::Log::open(scratch() / "late.log", "VKM-TESTS", Vkm::Log::Level::Info)) _exit(4);
+        Vkm::Platform::reportCrashes(scratch() / "reports", "a child of the suite");
+        const std::string padding(100, '.');
+        for (size_t line = 0; line < Vkm::Log::QUEUE_BYTES / 2 / 100; ++line) LOG_INFO("%s", padding.c_str());
+        LOG_INFO("The last line before the crash");
+        std::abort();
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status));
+    const std::string log = Vkm::Test::readText(scratch() / "late.log");
+    CHECK(log.find("The last line before the crash") != std::string::npos);
+    CHECK(reportIn(scratch() / "reports").find("may be missing") == std::string::npos);
+#endif
+}
+
+TEST("a failure is told to the person running the program, on Linux on its standard error") {
+#if defined(_WIN32)
+    Vkm::Test::skip("on Windows it is a message box, which waits for a person");
+#else
+    ChildProcess child;
+    REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"fail"}));
+    const std::string output = runToExit(child);
+    CHECK(child.exitCode() == 3);
+    CHECK(output.find("The listener stops: the suite asked it to fail\n") != std::string::npos);
 #endif
 }
 
