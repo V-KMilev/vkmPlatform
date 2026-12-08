@@ -24,6 +24,8 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
     ALLOW
         "vkm_log/.*"
         "windows.h in windows_api.h"
+        "linux/futex.h in thread_pool.cpp"
+        "sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
 vkm_test_consumer("vkm_platform: a consumer adds it after vkm_log, and without it it stops and says so" ${PROJECT_NAME}
     REQUIRES vkm_log

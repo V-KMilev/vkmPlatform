@@ -1,0 +1,564 @@
+#define VKM_LOG_CATEGORY "THREAD"
+
+#include "vkm_platform/threading/thread_pool.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <climits>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <deque>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(__linux__)
+    #include <linux/futex.h>
+    #include <sched.h>
+    #include <sys/syscall.h>
+    #include <unistd.h>
+#endif
+
+#include "vkm_log/assert.h"
+#include "vkm_log/logger.h"
+
+#include "vkm_platform/windows_api.h"
+
+namespace Vkm::Platform {
+
+namespace {
+
+thread_local bool t_isWorker = false;
+
+constexpr auto STILL_WAITING = std::chrono::seconds(2);  ///< How long shutdownPool waits on a worker before it says so.
+
+#if defined(_WIN32)
+DWORD_PTR narrowedAffinity() {
+    DWORD_PTR allowed = 0;
+    DWORD_PTR system  = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) == 0 || allowed == system) return 0;
+    return allowed;
+}
+#elif defined(__linux__)
+bool processAffinity(cpu_set_t& allowed) {
+    CPU_ZERO(&allowed);
+    // The main thread's, as taskset sets a process's, so the answer is the same whichever thread asks.
+    return sched_getaffinity(getpid(), sizeof(allowed), &allowed) == 0;
+}
+#endif
+
+size_t physicalCores() {
+    size_t cores = 0;
+#if defined(_WIN32)
+    // One record per core, each as long as its Size says. Every core counts unless the process's affinity was narrowed within the group its threads run in, then a core of that group while the mask holds one of its logical processors: Windows 11 runs a process's threads on every processor group, and Windows 10, which keeps them in one, is overcounted past 64 logical CPUs.
+    using Record = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+    const DWORD_PTR allowed = narrowedAffinity();
+    GROUP_AFFINITY own = {};
+    const bool oneGroup = allowed != 0 && GetThreadGroupAffinity(GetCurrentThread(), &own) != 0;
+
+    DWORD bytes = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+    std::vector<char> records(bytes);
+    auto* first = reinterpret_cast<Record*>(records.data());
+    if (bytes == 0 || !GetLogicalProcessorInformationEx(RelationProcessorCore, first, &bytes)) return 0;
+    for (DWORD at = 0; at < bytes; at += reinterpret_cast<const Record*>(&records[at])->Size) {
+        const GROUP_AFFINITY& group = reinterpret_cast<const Record*>(&records[at])->Processor.GroupMask[0];
+        if (!oneGroup || (group.Group == own.Group && (group.Mask & allowed) != 0)) ++cores;
+    }
+#elif defined(__linux__)
+    // A core is the set of logical CPUs sharing it, which each lists. Not core_id: an AMD module's two cores have ids of their own and share one front end.
+    cpu_set_t allowed;
+    const bool masked = processAffinity(allowed);
+    std::set<std::string> siblingSets;
+    std::error_code error;
+    for (const auto& cpu : std::filesystem::directory_iterator("/sys/devices/system/cpu", error)) {
+        // cpu0, cpu1...; not cpufreq or cpuidle.
+        const std::string name = cpu.path().filename().string();
+        const bool numbered    = name.size() > 3 && std::isdigit(static_cast<unsigned char>(name[3]));
+        if (name.compare(0, 3, "cpu") != 0 || !numbered) continue;
+        const int index = std::atoi(name.c_str() + 3);
+        if (masked && (index >= CPU_SETSIZE || !CPU_ISSET(index, &allowed))) continue;
+        std::ifstream file(cpu.path() / "topology" / "thread_siblings_list");
+        std::string   siblings;
+        if (std::getline(file, siblings)) siblingSets.insert(siblings);
+    }
+    cores = siblingSets.size();
+#endif
+    return cores;
+}
+
+size_t defaultWorkerCount() {
+    size_t cores = physicalCores();
+    if (cores == 0) {
+        cores = logicalCpuCount();
+        LOG_WARNING("The system names no physical cores; the pool is sized by %zu logical CPUs", cores);
+    }
+    return std::max<size_t>(cores, 2) - 1;
+}
+
+enum class Wake {
+    One,
+    All
+};
+
+static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t), "the system sleeps on the word itself");
+
+void waitWhile(std::atomic<uint32_t>& word, uint32_t value) {
+    // It may return for nothing: a caller reads the word again.
+#if defined(_WIN32)
+    WaitOnAddress(&word, &value, sizeof(value), INFINITE);
+#elif defined(__linux__)
+    syscall(SYS_futex, &word, FUTEX_WAIT_PRIVATE, value, nullptr, nullptr, 0);
+#endif
+}
+
+void wake(std::atomic<uint32_t>& word, Wake reach) {
+#if defined(_WIN32)
+    if (reach == Wake::All) WakeByAddressAll(&word);
+    else                    WakeByAddressSingle(&word);
+#elif defined(__linux__)
+    syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, reach == Wake::All ? INT_MAX : 1, nullptr, nullptr, 0);
+#endif
+}
+
+void logUnrethrown(const std::exception_ptr& error) {
+    try {
+        std::rethrow_exception(error);
+    } catch (const std::exception& e) {
+        LOG_ERROR("A batch index threw; its waiter rethrows another throw: %s", e.what());
+    } catch (...) {
+        LOG_ERROR("A batch index threw something no std::exception; its waiter rethrows another throw");
+    }
+}
+
+} // namespace
+
+namespace Detail {
+
+class Pool {
+    public:
+        explicit Pool(size_t workers);
+        ~Pool();
+
+        Pool(const Pool& other) = delete;
+        Pool& operator=(const Pool& other) = delete;
+
+        Pool(Pool && other) = delete;
+        Pool& operator=(Pool && other) = delete;
+
+    public:
+        void addTask(std::packaged_task<void()> && task);
+        void addBatch(Batch& batch, size_t count);
+        void waitForBatch(Batch& batch);
+        bool runQueued();
+        void shutdown();
+
+        size_t workerCount() const { return m_running ? m_workers.size() : 0; }
+
+    private:
+        // A cache line each, x86-64's and most ARM cores', so threads at work in two slots do not take a line from each other.
+        struct alignas(64) Slot {
+            std::atomic<uint64_t> claims{0};    ///< The run's index count in the high half, the next index to claim in the low: one word, so a claim reads the count of the run it claims from.
+            std::atomic<uint32_t> pending{0};   ///< Indices not yet retired, with WAITING set while the waiter sleeps on it.
+            Batch::Run            run     = nullptr;
+            const void*           task    = nullptr;
+            std::mutex            thrown;       ///< Held by an index that threw while it keeps its throw: a throw's path, never a hand-off's.
+            std::exception_ptr    error;        ///< The lowest index's throw, under thrown; read by the waiter once every index has retired.
+            uint32_t              errorAt = 0;  ///< error's index.
+        };
+
+        struct Handed {
+            std::packaged_task<void()> task;
+            Handed*                    next = nullptr;
+        };
+
+        static constexpr size_t   SLOTS       = 64;           ///< One bit each in m_taken.
+        static constexpr size_t   NO_SLOT     = SLOTS;        ///< A batch's slot when it has none, and its waiter runs it alone.
+        static constexpr uint32_t WAITING     = 1u << 31;     ///< Set in a slot's pending while its waiter sleeps on it.
+        static constexpr size_t   MAX_INDICES = WAITING - 1;  ///< The most indices a slot counts.
+
+    private:
+        void work();
+        void leave();
+        bool runQueuedIndex();
+        bool runTask();
+        void takeIn();
+        void sleep(uint32_t posted);
+        void post(Wake reach);
+        size_t takeSlot(size_t count);
+
+        static void fill(Slot& slot, const Batch& batch);
+        static std::optional<uint32_t> claim(Slot& slot);
+        static void runIndex(Slot& slot, uint32_t index);
+        static void retire(Slot& slot);
+        static std::exception_ptr finish(Slot& slot);
+
+    private:
+        std::atomic<bool>                      m_running{true};
+        std::vector<std::thread>               m_workers;          ///< Read unlocked: only the constructor sizes it.
+        std::array<Slot, SLOTS>                m_slots;
+        std::atomic<uint64_t>                  m_taken{0};         ///< A bit for each slot a batch holds, from addBatch until its waiter is done with it.
+        std::atomic<Handed*>                   m_handed{nullptr};  ///< The tasks handed in and not taken in, the newest first.
+        std::atomic<uint32_t>                  m_posted{0};        ///< Counts the hand-offs and the shutdown, which a worker sleeps on.
+        std::atomic<uint32_t>                  m_sleeping{0};      ///< Workers asleep on m_posted, or on their way to it.
+        std::mutex                             m_mutex;            ///< Guards m_tasks and m_live; never taken by a hand-off.
+        std::deque<std::packaged_task<void()>> m_tasks;            ///< The tasks taken in, the oldest first; under m_mutex.
+        std::condition_variable                m_left;             ///< A worker's loop ended.
+        size_t                                 m_live = 0;         ///< Workers whose loop has not ended; under m_mutex.
+};
+
+Pool::Pool(size_t workers) {
+    m_live = workers;
+    for (size_t started = 0; started < workers; ++started) {
+        try {
+            m_workers.emplace_back([this] {
+                work();
+                leave();
+            });
+        } catch (const std::exception& e) {
+            // The pool goes on with the workers that started; with none, a batch runs on its waiter and a task where a thread calls runQueued().
+            LOG_ERROR("The system starts %zu of the pool's %zu workers: %s", started, workers, e.what());
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_live = started;
+            break;
+        }
+    }
+    if (!m_workers.empty()) LOG_INFO("Thread pool: %zu worker(s) beside the main thread", m_workers.size());
+}
+
+Pool::~Pool() {
+    shutdown();
+}
+
+void Pool::addTask(std::packaged_task<void()> && task) {
+    if (!m_running) {
+        LOG_WARNING("addTask after shutdownPool; the task is dropped");
+        return;
+    }
+    Handed* handed = new Handed{std::move(task), m_handed.load(std::memory_order_relaxed)};
+    while (!m_handed.compare_exchange_weak(handed->next, handed, std::memory_order_release)) {}
+    post(Wake::One);
+}
+
+void Pool::addBatch(Batch& batch, size_t count) {
+    if (count == 0) return;
+    // Queued again while it runs, its slot would be filled again under threads still claiming from it.
+    if (!VKM_GUARD(batch.m_count == 0, "a batch queued again before it was waited for")) return;
+    batch.m_count = count;
+    // From a worker its waiter runs it: the other workers are busy, so its indices would only come back to it. After shutdown no worker is left to share them.
+    batch.m_slot = t_isWorker || !m_running ? NO_SLOT : takeSlot(count);
+    if (batch.m_slot == NO_SLOT) return;
+    fill(m_slots[batch.m_slot], batch);
+    post(Wake::All);
+}
+
+void Pool::waitForBatch(Batch& batch) {
+    if (batch.m_count == 0) return;
+    std::exception_ptr error;
+    if (batch.m_slot == NO_SLOT) {
+        // No worker sees it: every index in order, so the first throw is the lowest index's.
+        for (size_t index = 0; index < batch.m_count; ++index) {
+            try {
+                batch.m_run(batch.m_task, index);
+            } catch (...) {
+                if (error) logUnrethrown(std::current_exception());
+                else       error = std::current_exception();
+            }
+        }
+    } else {
+        error = finish(m_slots[batch.m_slot]);
+        m_taken.fetch_and(~(uint64_t{1} << batch.m_slot), std::memory_order_release);
+    }
+    batch.m_count = 0;
+    if (error) std::rethrow_exception(error);
+}
+
+void Pool::shutdown() {
+    if (!VKM_GUARD(!t_isWorker, "shutdownPool called from a pool's own thread, which would wait for itself")) return;
+    m_running = false;
+    post(Wake::All);
+
+    // A worker ends what it runs first; work that does not end holds the exit, which is said once.
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        const auto ended = [this] { return m_live == 0; };
+        if (!m_left.wait_for(lock, STILL_WAITING, ended)) {
+            LOG_WARNING("shutdownPool waits for %zu worker(s) still at work", m_live);
+            m_left.wait(lock, ended);
+        }
+    }
+    for (std::thread& worker : m_workers) {
+        if (worker.joinable()) worker.join();
+    }
+
+    // A batch stays: its waiter runs every index no worker claimed. The tasks are dropped outside the lock, as what one holds may call the pool as it goes.
+    std::deque<std::packaged_task<void()>> dropped;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        takeIn();
+        dropped.swap(m_tasks);
+    }
+}
+
+void Pool::work() {
+    t_isWorker = true;
+    for (;;) {
+        // Read before the look for work, so a hand-off the look missed ends the sleep after it.
+        const uint32_t posted = m_posted.load(std::memory_order_acquire);
+        if (!m_running) return;
+
+        if (runQueued()) continue;
+        sleep(posted);
+    }
+}
+
+void Pool::leave() {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        --m_live;
+    }
+    m_left.notify_all();
+}
+
+bool Pool::runQueued() {
+    // Batches first: docs/how-it-works.md, Threads, says why.
+    return runQueuedIndex() || runTask();
+}
+
+bool Pool::runQueuedIndex() {
+    for (uint64_t taken = m_taken.load(std::memory_order_relaxed); taken != 0; taken &= taken - 1) {
+        Slot& slot = m_slots[static_cast<size_t>(__builtin_ctzll(taken))];
+        if (const std::optional<uint32_t> index = claim(slot)) {
+            runIndex(slot, *index);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Pool::runTask() {
+    std::packaged_task<void()> task;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_tasks.empty()) takeIn();
+        if (m_tasks.empty()) return false;
+        task = std::move(m_tasks.front());
+        m_tasks.pop_front();
+    }
+
+    // Nobody waits on a task to rethrow to: its future holds what it threw, said here.
+    std::future<void> done = task.get_future();
+    task();
+    try {
+        done.get();
+    } catch (const std::exception& e) {
+        LOG_ERROR("A pool task threw: %s", e.what());
+    } catch (...) {
+        LOG_ERROR("A pool task threw something no std::exception");
+    }
+    return true;
+}
+
+void Pool::takeIn() {
+    // The caller holds m_mutex.
+    const auto oldest = static_cast<std::ptrdiff_t>(m_tasks.size());
+    Handed* handed    = m_handed.exchange(nullptr, std::memory_order_acquire);
+    while (handed) {
+        m_tasks.push_back(std::move(handed->task));
+        Handed* next = handed->next;
+        delete handed;
+        handed = next;
+    }
+    // Handed in the newest first.
+    std::reverse(m_tasks.begin() + oldest, m_tasks.end());
+}
+
+void Pool::sleep(uint32_t posted) {
+    // Counted before the sleep, as post() counts the hand-off before it reads this: one of the two sees the other.
+    m_sleeping.fetch_add(1);
+    waitWhile(m_posted, posted);
+    m_sleeping.fetch_sub(1);
+}
+
+void Pool::post(Wake reach) {
+    m_posted.fetch_add(1);
+    if (m_sleeping.load() != 0) wake(m_posted, reach);
+}
+
+size_t Pool::takeSlot(size_t count) {
+    uint64_t taken = m_taken.load(std::memory_order_relaxed);
+    while (count <= MAX_INDICES && taken != ~uint64_t{0}) {
+        const size_t slot  = static_cast<size_t>(__builtin_ctzll(~taken));
+        const uint64_t bit = uint64_t{1} << slot;
+        if (m_taken.compare_exchange_weak(taken, taken | bit, std::memory_order_acquire)) return slot;
+    }
+    LOG_WARNING(
+        "A batch of %zu indices has no slot (%zu are queued at most, of %zu indices each); its waiter runs it alone",
+        count,
+        SLOTS,
+        MAX_INDICES
+    );
+    return NO_SLOT;
+}
+
+void Pool::fill(Slot& slot, const Batch& batch) {
+    slot.run  = batch.m_run;
+    slot.task = batch.m_task;
+    slot.pending.store(static_cast<uint32_t>(batch.m_count), std::memory_order_relaxed);
+    // Last, so a thread that claims from it reads the rest.
+    slot.claims.store(static_cast<uint64_t>(batch.m_count) << 32, std::memory_order_release);
+}
+
+std::optional<uint32_t> Pool::claim(Slot& slot) {
+    // A look before the write, so the threads passing a slot with every index claimed do not take its line from each other.
+    const uint64_t seen = slot.claims.load(std::memory_order_relaxed);
+    if (static_cast<uint32_t>(seen) >= seen >> 32) return std::nullopt;
+
+    // One that comes after the slot was filled again claims an index of the new run, which is as good.
+    const uint64_t claims = slot.claims.fetch_add(1, std::memory_order_acquire);
+    const auto index = static_cast<uint32_t>(claims);
+    if (index >= claims >> 32) return std::nullopt;
+    return index;
+}
+
+void Pool::runIndex(Slot& slot, uint32_t index) {
+    // Retired whatever the index does, or its waiter would wait forever.
+    try {
+        slot.run(slot.task, index);
+    } catch (...) {
+        // The lowest index's is kept, whichever thread threw first, so the waiter rethrows the same throw each run.
+        std::exception_ptr other = std::current_exception();
+        {
+            std::lock_guard<std::mutex> lock(slot.thrown);
+            if (!slot.error || index < slot.errorAt) {
+                std::swap(slot.error, other);
+                slot.errorAt = index;
+            }
+        }
+        if (other) logUnrethrown(other);
+    }
+    retire(slot);
+}
+
+void Pool::retire(Slot& slot) {
+    if (slot.pending.fetch_sub(1, std::memory_order_acq_rel) == (WAITING | 1)) wake(slot.pending, Wake::One);
+}
+
+std::exception_ptr Pool::finish(Slot& slot) {
+    while (const std::optional<uint32_t> index = claim(slot)) runIndex(slot, *index);
+
+    uint32_t pending = slot.pending.load(std::memory_order_acquire);
+    while ((pending & ~WAITING) != 0) {
+        // Marked before the sleep, so the retire that ends the run wakes it.
+        const uint32_t marked = pending | WAITING;
+        if (pending == marked || slot.pending.compare_exchange_weak(pending, marked)) {
+            waitWhile(slot.pending, marked);
+        }
+        pending = slot.pending.load(std::memory_order_acquire);
+    }
+    return std::exchange(slot.error, nullptr);
+}
+
+} // namespace Detail
+
+namespace {
+
+std::mutex                    g_poolMutex;      ///< Orders the pool's making against shutdownPool.
+std::unique_ptr<Detail::Pool> g_madePool;       ///< The pool once made; under g_poolMutex.
+std::atomic<Detail::Pool*>    g_pool{nullptr};  ///< g_madePool, read without the lock once it is made.
+
+void makePool(size_t workers) {
+    // The caller holds g_poolMutex, and no pool is made yet.
+    g_madePool = std::make_unique<Detail::Pool>(workers);
+    g_pool.store(g_madePool.get(), std::memory_order_release);
+}
+
+Detail::Pool& pool() {
+    if (Detail::Pool* made = g_pool.load(std::memory_order_acquire)) return *made;
+    std::lock_guard<std::mutex> lock(g_poolMutex);
+    if (!g_madePool) makePool(defaultWorkerCount());
+    return *g_madePool;
+}
+
+} // namespace
+
+void Detail::addTask(std::packaged_task<void()> && task) {
+    pool().addTask(std::move(task));
+}
+
+void Detail::waitForBatchAfterThrow(Batch& batch) {
+    try {
+        pool().waitForBatch(batch);
+    } catch (...) {
+        logUnrethrown(std::current_exception());
+    }
+}
+
+void addBatch(Batch& batch, size_t count) {
+    pool().addBatch(batch, count);
+}
+
+void waitForBatch(Batch& batch) {
+    pool().waitForBatch(batch);
+}
+
+bool runQueued() {
+    return pool().runQueued();
+}
+
+size_t logicalCpuCount() {
+    size_t cpus = 0;
+#if defined(_WIN32)
+    // Counted as physicalCores counts the cores.
+    const DWORD_PTR narrowed = narrowedAffinity();
+    if (narrowed != 0) cpus = static_cast<size_t>(__builtin_popcountll(narrowed));
+    else               cpus = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#elif defined(__linux__)
+    cpu_set_t allowed;
+    if (processAffinity(allowed)) cpus = static_cast<size_t>(CPU_COUNT(&allowed));
+#endif
+    if (cpus == 0) cpus = std::thread::hardware_concurrency();
+    return std::max<size_t>(cpus, 1);
+}
+
+void startPool(size_t workers) {
+    std::lock_guard<std::mutex> lock(g_poolMutex);
+    // Made already, its workers are running work sized for them; shutdownPool makes it with none.
+    if (!VKM_GUARD(!g_madePool, "startPool once the pool is made or shut down")) return;
+    // One at least: a task, which nobody waits on, would otherwise run only where a thread calls runQueued().
+    makePool(std::max<size_t>(workers, 1));
+}
+
+void shutdownPool() {
+    Detail::Pool* made = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_poolMutex);
+        // A pool never used is made with no worker, which starts no thread, so one first used after this has none.
+        if (!g_madePool) makePool(0);
+        made = g_madePool.get();
+    }
+    made->shutdown();
+}
+
+bool isWorkerThread() {
+    return t_isWorker;
+}
+
+size_t workerCount() {
+    return pool().workerCount();
+}
+
+} // namespace Vkm::Platform

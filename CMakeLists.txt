@@ -36,6 +36,18 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 
+find_package(Threads REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    Threads::Threads    # the pool
+)
+
+# Nothing else the library links pulls this in: synchronization for the pool's workers to sleep on a word.
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        synchronization
+    )
+endif()
+
 # Its warning set. Clang reads the doc blocks: a @param naming no parameter is an error.
 set(_vkm_platform_warnings
     -Wall
