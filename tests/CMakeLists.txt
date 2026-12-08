@@ -6,9 +6,11 @@ endif()
 
 file(GLOB _vkm_platform_test_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 add_executable(vkm_platform_tests ${_vkm_platform_test_sources})
+# glfw for its key codes, which the map is checked against, and the null platform a window is made on.
 target_link_libraries(vkm_platform_tests PRIVATE
     ${PROJECT_NAME}
     vkm_test
+    glfw
 )
 # Beside vkm_log, where Windows looks for the DLL a program needs.
 set_target_properties(vkm_platform_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_log>)
@@ -31,10 +33,11 @@ add_dependencies(vkm_platform_tests vkm_platform_test_listener)
 # Every test the binary lists becomes a ctest when ctest runs: a test added is a test run, with no list to keep.
 vkm_discover_tests(vkm_platform_tests vkm_platform)
 
-# The library as a consumer builds it. Each system header is kept to the files that reach it.
+# The library as a consumer builds it. Each system header is kept to the files that reach it, and no public header opens the doors to GLFW and Windows (public_headers.cmake).
 vkm_test_includes("vkm_platform: every include is its own, the standard library's or vkmLog's, and any other only in the files its rule names" ${PROJECT_NAME}
     ALLOW
         "vkm_log/.*"
+        "GLFW/glfw3.h in glfw_api.h"
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
@@ -42,6 +45,11 @@ vkm_test_includes("vkm_platform: every include is its own, the standard library'
         "linux/futex.h in thread_pool.cpp"
         "fcntl.h|poll.h|sched.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
 )
+set(_doors "vkm_platform: no public header but glfw_api.h includes glfw_api.h or windows_api.h")
+add_test(NAME "${_doors}"
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/public_headers.cmake
+)
+set_tests_properties("${_doors}" PROPERTIES LABELS vkm_platform)
 vkm_test_consumer("vkm_platform: a consumer adds it after vkm_log, and without it it stops and says so" ${PROJECT_NAME}
     REQUIRES vkm_log
 )

@@ -19,12 +19,15 @@ if(NOT TARGET vkm_log)
         "add_subdirectory(vkmPlatform); see README.md.")
 endif()
 
+# GLFW, which this library builds: a consumer brings none of its own.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/modules)
+
 file(GLOB_RECURSE _vkm_platform_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vkm_platform/*.cpp)
 
 add_library(${PROJECT_NAME} STATIC ${_vkm_platform_sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# The repository's root, above vkm_platform/, so an include names the library: "vkm_platform/<area>/<header>.h". The library's own headers are in vkm_platform/detail/, which no consumer includes.
+# The repository's root, above vkm_platform/, so an include names the library: "vkm_platform/window/window.h". The library's own headers are in vkm_platform/detail/, which no consumer includes.
 target_include_directories(${PROJECT_NAME} PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:include>
@@ -36,8 +39,10 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
 
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 
+# Private: a public header names a GLFW type by its declaration alone, so nothing of the consumer's compiles against GLFW unless it links glfw itself (glfw_api.h). A static library's private link still reaches whatever links it.
 find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE
+    glfw
     Threads::Threads    # the pool, and a child process's reader
 )
 
