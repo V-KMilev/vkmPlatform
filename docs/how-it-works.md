@@ -20,3 +20,10 @@ The pool is made on first use, sized as the README's conventions say by the core
 
 `parallelFor(count, function)` runs a small range on the caller and cuts a larger one into several chunks per thread, so a thread the system preempts leaves its share to the others rather than stretching the join. Called from a worker it runs serially there, as its batch does. A throw reaches the caller after every other chunk has run, since the queued chunks reach into the caller's frame; the rest of the chunk that threw is skipped. The lowest chunk's throw is rethrown, the caller's own first, and any other logged.
 
+## Processes
+
+**This process.** `executableDir` is asked of the system (`/proc/self/exe`, `GetModuleFileNameW`). Where the system keeps a user's configuration and state is read from the environment on each call (`%APPDATA%` and `%LOCALAPPDATA%`; `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME`, else under `$HOME`), wide on Windows, a path's own form there, so nothing is converted whatever the code page; a relative XDG folder is ignored, as the XDG Base Directory spec asks. `attachParentConsole` lets a Windows GUI executable print to the console it was started from.
+
+`userDocumentsDir` is Windows' Documents as the shell names it (`SHGetKnownFolderPath`), so a folder its owner moved, as to a synced drive, is found where it is; on Linux it is the home folder.
+
+**The discrete GPU.** On a laptop with two GPUs, NVIDIA's and AMD's drivers read an export of the executable, never of a library, to pick the discrete one: `VKM_PLATFORM_PREFER_DISCRETE_GPU()`, written once at file scope in an executable's `main.cpp`, declares both. Elsewhere it is nothing.
