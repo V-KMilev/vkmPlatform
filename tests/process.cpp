@@ -18,6 +18,7 @@
 #else
     #include <atomic>
     #include <cstddef>
+    #include <dlfcn.h>
     #include <fstream>
     #include <iterator>
     #include <linux/filter.h>
@@ -35,6 +36,7 @@
 #include "vkm_platform/detail/stop_event.h"
 #include "vkm_platform/process/child_process.h"
 #include "vkm_platform/process/discrete_gpu.h"
+#include "vkm_platform/process/dynamic_library.h"
 #include "vkm_platform/process/file_lock.h"
 #include "vkm_platform/process/this_process.h"
 
@@ -50,7 +52,6 @@ using namespace Vkm::PlatformTest;
 namespace {
 
 using Vkm::Platform::ChildProcess;
-using Vkm::Platform::FileLock;
 using Vkm::Test::scratch;
 
 constexpr std::chrono::milliseconds LONG_GRACE = std::chrono::minutes(1);  ///< For a program that ends when it is asked. A stop that takes less was heard, because what does not hear it runs for longer.
