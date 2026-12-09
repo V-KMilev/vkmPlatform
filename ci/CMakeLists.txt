@@ -14,11 +14,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 FetchContent_Declare(vkmTest
     GIT_REPOSITORY https://github.com/V-KMilev/vkmTest.git
-    GIT_TAG        9431ab23c48dec52a044f7c6d03d4dc8256403b4
+    GIT_TAG        3b4617c102f5a78807de01160bae1588d209926f # v1.0.0
 )
 FetchContent_Declare(vkmLog
     GIT_REPOSITORY https://github.com/V-KMilev/vkmLog.git
-    GIT_TAG        70cba6eb423c4ac6e3e314ff4ecb4ab6d36eb8cc
+    GIT_TAG        816fd024aef2a565039ae4a803374703562d1fac # v1.0.0
 )
 # vkmLog reads this when it is added.
 set(VKM_LOG_ASSERTS ON CACHE BOOL "Every VKM_ASSERT on, unless a run asks for a build without them")
