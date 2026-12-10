@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.28.0)
+
+project(vkm_platform VERSION 1.0.0 LANGUAGES CXX)
+
+# Not an MSVC-style driver either: clang-cl is Clang, but reads -Wall as every warning there is.
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    message(FATAL_ERROR
+        "vkm_platform builds with GCC or Clang through a GNU-style driver, not ${CMAKE_CXX_COMPILER} "
+        "(${CMAKE_CXX_COMPILER_ID}): set CMAKE_CXX_COMPILER to g++ or clang++; see README.md."
+    )
+endif()
+
+message("[VKM_PLATFORM] Building vkm_platform v${PROJECT_VERSION}")
+
+# vkm_log is the consumer's: its lines and the library's go through one log.
+if(NOT TARGET vkm_log)
+    message(FATAL_ERROR
+        "vkm_platform requires the target 'vkm_log', which the consuming project must add before "
+        "add_subdirectory(vkmPlatform); see README.md.")
+endif()
+
+# GLFW, which this library builds: a consumer brings none of its own.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/modules)
+
+file(GLOB_RECURSE _vkm_platform_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vkm_platform/*.cpp)
+
+add_library(${PROJECT_NAME} STATIC ${_vkm_platform_sources})
+set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The repository's root, above vkm_platform/, so an include names the library: "vkm_platform/window/window.h". The library's own headers are in vkm_platform/detail/, which no consumer includes.
+target_include_directories(${PROJECT_NAME} PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:include>
+)
+
+target_link_libraries(${PROJECT_NAME} PUBLIC
+    vkm_log
+)
+
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
+
+# Private: a public header names a GLFW type by its declaration alone, so nothing of the consumer's compiles against GLFW unless it links glfw itself (glfw_api.h). A static library's private link still reaches whatever links it.
+find_package(Threads REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    glfw
+    Threads::Threads    # the pool, and a child process's reader
+    ${CMAKE_DL_LIBS}    # a dynamic library, and a crash's modules, on Linux
+)
+
+# Nothing else the library links pulls these in: winmm for the frame pacer's 1 ms scheduler tick; shell32, ole32 and uuid for the Documents folder; dbghelp for a crash's minidump; synchronization for the pool's workers to sleep on a word.
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        winmm
+        shell32
+        ole32
+        uuid
+        dbghelp
+        synchronization
+    )
+endif()
+
+# Its warning set. Clang reads the doc blocks: a @param naming no parameter is an error.
+set(_vkm_platform_warnings
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wshadow
+    -Wformat=2
+    -Wnon-virtual-dtor
+    -Woverloaded-virtual
+)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    list(APPEND _vkm_platform_warnings -Werror=documentation)
+endif()
+target_compile_options(${PROJECT_NAME} PRIVATE ${_vkm_platform_warnings})
+
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    VKM_LOG_SUFFIX="VKM-PLATFORM"
+)
+
+option(VKM_PLATFORM_BUILD_TESTS "Build the vkm_platform test suite" OFF)
+if(VKM_PLATFORM_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
