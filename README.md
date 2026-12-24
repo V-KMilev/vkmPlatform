@@ -130,7 +130,7 @@ More: [processes](docs/how-it-works.md#processes).
 
 ## Rules that hold everywhere
 
-- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead: it changes nothing, returns false or nothing, and logs the same reason at Error. A `Window` that is refused throws, like one that cannot open.
+- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead: it changes nothing, returns false or nothing, and logs the same reason at Error. A `Window` that is refused throws, like one that cannot open. Nothing notices a window or an input used off the main thread, nor a `ChildProcess` used from two threads at once.
 - **Text is UTF-8,** and so are paths. On Windows, `std::filesystem` and the system's narrow calls read text by the code page, so a program there must run with the UTF-8 one (`activeCodePage` in its manifest).
 
 ## Adding it to a project
