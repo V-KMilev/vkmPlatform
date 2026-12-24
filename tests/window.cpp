@@ -151,6 +151,15 @@ TEST("a window opened Fullscreen takes the primary monitor, fills the work area 
     CHECK(glfwGetWindowMonitor(window->glfwWindow()) == glfwGetPrimaryMonitor());
 }
 
+TEST("a window says whether it is minimized") {
+    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
+    CHECK(!window->isMinimized());
+    glfwIconifyWindow(window->glfwWindow());
+    CHECK(window->isMinimized());
+    glfwRestoreWindow(window->glfwWindow());
+    CHECK(!window->isMinimized());
+}
+
 TEST("a window can open Windowed, and one that GLFW makes after it is still visible") {
     const std::unique_ptr<Window> window = openNull(WindowMode::Windowed);
     CHECK(window->mode() == WindowMode::Windowed);

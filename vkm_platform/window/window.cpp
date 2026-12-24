@@ -201,6 +201,10 @@ void Window::open(const std::string& title, std::unique_ptr<WindowSurface> surfa
     glfwSetWindowSizeCallback(m_handle, [](GLFWwindow* w, int width, int) {
         owner(w).m_windowWidth = width;
     });
+    m_minimized = glfwGetWindowAttrib(m_handle, GLFW_ICONIFIED) != 0;
+    glfwSetWindowIconifyCallback(m_handle, [](GLFWwindow* w, int minimized) {
+        owner(w).m_minimized = minimized != 0;
+    });
 
     glfwSetWindowCloseCallback(m_handle, [](GLFWwindow* w) { owner(w).m_closeHeard = true; });
 

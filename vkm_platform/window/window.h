@@ -124,6 +124,13 @@ class Window {
         bool closeClicked() const { return m_closeClicked; }
 
         /**
+         * @brief Whether the window is minimized, as the events so far say.
+         *
+         * present() may then return at once even with vsync on, so a loop that only the display paces must wait by other means. On Wayland this is always false, because a program is not told.
+         */
+        bool isMinimized() const { return m_minimized; }
+
+        /**
          * @brief The refresh rate in Hz of the monitor the window is on, or 0 where the monitor names none.
          *
          * Read when the window is made, moved or changes mode.
@@ -188,8 +195,9 @@ class Window {
         CursorMode m_cursorMode  = CursorMode::Normal;
 
         WindowMode m_mode        = WindowMode::Fullscreen;
+        bool       m_minimized   = false;  ///< Kept by callback.
         bool       m_vsync       = false;
-        int        m_refreshRate = 0;  ///< In Hz.
+        int        m_refreshRate = 0;      ///< In Hz.
 };
 
 } // namespace Vkm::Platform

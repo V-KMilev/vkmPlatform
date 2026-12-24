@@ -29,7 +29,7 @@ GLFW keeps each hint for every window made later, and ImGui's detached panels ar
 
 **The close button** only leaves a report. Its callback sets a mark, and the next poll takes it (`closeClicked`). Nothing closes by itself: the caller ends its loop, or asks the user first.
 
-**Sizes and the refresh rate are kept, not asked for.** On X11 every question is a round trip to the server, so callbacks keep the window's and the framebuffer's sizes. The refresh rate is read when the window is made, moved or changes mode. A fullscreen window is on the monitor GLFW names. A windowed one is on the monitor it overlaps most. Wayland does not tell a window where it is, and GLFW warns about that, so there a windowed window counts as being on the monitor at the desktop's origin.
+**Sizes and the refresh rate are kept, not asked for.** On X11 every question is a round trip to the server, so callbacks keep the window's and the framebuffer's sizes, and whether it is minimized. The refresh rate is read when the window is made, moved or changes mode. A fullscreen window is on the monitor GLFW names. A windowed one is on the monitor it overlaps most. Wayland does not tell a window where it is, and GLFW warns about that, so there a windowed window counts as being on the monitor at the desktop's origin.
 
 ## Keys and buttons
 
