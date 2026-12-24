@@ -13,10 +13,10 @@
 #include "vkm_platform/glfw_api.h"
 #include "vkm_platform/input/input_state.h"
 #include "vkm_platform/window/window.h"
-#include "vkm_platform/window/window_surface.h"
 
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
+#include "window_helpers.h"
 
 using Vkm::Platform::CursorMode;
 using Vkm::Platform::InputState;
@@ -24,57 +24,10 @@ using Vkm::Platform::Key;
 using Vkm::Platform::MouseButton;
 using Vkm::Platform::Window;
 using Vkm::Platform::WindowMode;
-using Vkm::Platform::WindowSurface;
+using Vkm::PlatformTest::Behavior;
+using Vkm::PlatformTest::TestSurface;
 
 namespace {
-
-enum class Behavior {
-    Takes,
-    Refuses,
-    AsksTheImpossible
-};
-
-class TestSurface final : public WindowSurface {
-    public:
-        explicit TestSurface(Behavior behavior = Behavior::Takes) : m_behavior(behavior) {}
-        ~TestSurface() override = default;
-
-        TestSurface(const TestSurface& other) = delete;
-        TestSurface& operator=(const TestSurface& other) = delete;
-
-        TestSurface(TestSurface && other) = delete;
-        TestSurface& operator=(TestSurface && other) = delete;
-
-    public:
-        std::string hint() const override {
-            if (m_behavior != Behavior::AsksTheImpossible) {
-                glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-                return "no graphics API";
-            }
-            // There is no OpenGL 3.9, so GLFW cannot make this window on any platform.
-            glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 9);
-            return "OpenGL 3.9";
-        }
-
-        void attach(GLFWwindow*) override {
-            if (m_behavior == Behavior::Refuses) throw std::runtime_error("this surface takes no window");
-        }
-
-        void present(GLFWwindow*) override { ++m_presents; }
-
-        void setVSync(GLFWwindow*, bool) override { ++m_vsyncs; }
-
-        int presents() const { return m_presents; }
-
-        int vsyncs() const { return m_vsyncs; }
-
-    private:
-        Behavior m_behavior = Behavior::Takes;
-        int      m_presents = 0;
-        int      m_vsyncs   = 0;
-};
 
 std::unique_ptr<Window> openNull(
     WindowMode mode,

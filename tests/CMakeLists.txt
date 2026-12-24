@@ -12,6 +12,13 @@ target_link_libraries(vkm_platform_tests PRIVATE
     vkm_test
     glfw
 )
+# The window's test on X11 speaks to a server itself, with the headers and the library that GLFW needs to build for X11.
+if(GLFW_BUILD_X11)
+    find_package(X11 REQUIRED)
+    target_sources(vkm_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/x11/window.cpp)
+    target_include_directories(vkm_platform_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(vkm_platform_tests PRIVATE X11::X11)
+endif()
 # Beside vkm_log, because Windows looks for a program's DLLs in its own folder.
 set_target_properties(vkm_platform_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_log>)
 target_compile_definitions(vkm_platform_tests PRIVATE

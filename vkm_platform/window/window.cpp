@@ -105,8 +105,10 @@ std::optional<Placement> placement(GLFWmonitor* monitor, WindowMode mode) {
 void maximizeWithin(GLFWwindow* window, const Placement& area) {
     // Leave fullscreen first, so the frame size read below is a window's. Then fill the area and maximize (docs/how-it-works.md, "The window").
     glfwSetWindowMonitor(window, nullptr, area.x, area.y, area.width, area.height, 0);
-    int left, top, right, bottom;
-    glfwGetWindowFrameSize(window, &left, &top, &right, &bottom);
+    int left = 0, top = 0, right = 0, bottom = 0;
+    // On X11 GLFW asks the window manager for the frame of a window that does not show, and it can wait forever for the answer.
+    const bool known = glfwGetPlatform() != GLFW_PLATFORM_X11 || glfwGetWindowAttrib(window, GLFW_VISIBLE);
+    if (known) glfwGetWindowFrameSize(window, &left, &top, &right, &bottom);
 
     const int contentX      = area.x + left;
     const int contentY      = area.y + top;
