@@ -110,7 +110,7 @@ More: [the frame pacer](docs/how-it-works.md#the-frame-pacer).
 The process has one pool, made on first use.
 
 - **`parallelFor`** runs a loop on the calling thread, shares it with the pool once that is worth it, and returns when all of it has run. For items you know to be heavy, give it a grain: how many of them make a piece.
-- **A `Batch`** does the same in two steps: `addBatch` queues the indices, and `waitForBatch` helps run them and waits for the rest.
+- **A `Batch`** does the same in two steps: `addBatch` queues the indices, and `waitForBatch` helps run them and waits for the rest. If nobody has waited for a batch, it waits as it is destroyed, so declare it after all that its work uses.
 - **`addTask`** runs something in the background, and nobody waits for it.
 
 By default the pool has one worker fewer than the physical cores the process may run on, because the thread that calls `parallelFor` does a share too. It always has at least one. `startPool` gives it another number, before the first use: `startPool(logicalCpuCount() - 1)` puts every CPU to work. `startPool(0)` makes it without workers: every loop runs on its caller, in order, and the tasks on a thread of their own. A run on workers can be compared with that one.

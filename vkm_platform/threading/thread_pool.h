@@ -16,7 +16,7 @@ class Pool;
 /**
  * @brief A task that runs once for each index of a range, queued on the pool as one entry.
  *
- * The batch borrows its task and allocates nothing. The batch and its task must outlive the matching waitForBatch(); after that the batch can be queued again.
+ * The batch borrows its task and allocates nothing. Once waited for, it can be queued again. If nobody has waited for it, it waits as it is destroyed and logs a throw of its work, so declare it after all that the work uses.
  */
 class Batch {
     public:
@@ -36,7 +36,7 @@ class Batch {
         template<typename Fn>
         explicit Batch(const Fn && task) = delete;
 
-        ~Batch() = default;
+        ~Batch();
 
         Batch(const Batch& other) = delete;
         Batch& operator=(const Batch& other) = delete;
@@ -60,9 +60,6 @@ namespace Detail {
 
 /// The pool's side of addTask(), with the task wrapped as one type.
 void addTask(std::packaged_task<void()> && task);
-
-/// Wait for @p batch when parallelFor's own chunk has thrown: that throw is the one rethrown, so a throw of the batch's is logged.
-void waitForBatchAfterThrow(Batch& batch);
 
 } // namespace Detail
 
@@ -166,17 +163,11 @@ void parallelFor(size_t count, size_t grain, Function&& function) {
         for (size_t index = chunk * grain; index < end; ++index) function(index);
     };
     const auto runBatchIndex = [&](size_t index) { runChunk(index + 1); };
+    // Declared last: when chunk 0 throws, the batch waits before the locals that its chunks use are gone.
     Batch batch(runBatchIndex);
 
     addBatch(batch, chunks - 1);
-
-    // The queued chunks use this frame's locals, so wait for them before the throw leaves it.
-    try {
-        runChunk(0);
-    } catch (...) {
-        Detail::waitForBatchAfterThrow(batch);
-        throw;
-    }
+    runChunk(0);
     waitForBatch(batch);
 }
 

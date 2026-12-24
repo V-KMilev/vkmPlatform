@@ -373,6 +373,39 @@ TEST("a batch that finds no free slot in the pool runs on the thread that waits 
     CHECK(Vkm::Test::countInLog("has no slot") == static_cast<int>(BATCHES - 64));
 }
 
+TEST("a batch that is destroyed before anybody waited for it has run every index") {
+    constexpr int COUNT = 100;
+    std::atomic<int> ran{0};
+    const auto index = [&](size_t) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ran.fetch_add(1);
+    };
+    {
+        Batch batch(index);
+        addBatch(batch, COUNT);
+    }
+    CHECK(ran.load() == COUNT);
+}
+
+TEST("a throw in a batch that is destroyed before anybody waited for it is logged") {
+    const auto index = [](size_t i) {
+        if (i == 1) throw std::runtime_error("nobody's");
+    };
+    {
+        Batch batch(index);
+        addBatch(batch, 3);
+    }
+    CHECK(Vkm::Test::countInLog("nobody's") == 1);
+}
+
+TEST("a batch that was never queued makes no pool as it is destroyed") {
+    {
+        const auto index = [](size_t) {};
+        const Batch batch(index);
+    }
+    CHECK(Vkm::Test::countInLog("Thread pool") == 0);
+}
+
 TEST("parallelFor() called on a worker runs the whole range on that worker") {
     workers();
     std::atomic<bool>            done{false};

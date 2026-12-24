@@ -134,9 +134,9 @@ void logUnrethrown(const std::exception_ptr& error) {
     try {
         std::rethrow_exception(error);
     } catch (const std::exception& e) {
-        LOG_ERROR("A batch index threw; its waiter rethrows another throw: %s", e.what());
+        LOG_ERROR("A batch index threw, and nobody rethrows it: %s", e.what());
     } catch (...) {
-        LOG_ERROR("A batch index threw something no std::exception; its waiter rethrows another throw");
+        LOG_ERROR("A batch index threw something no std::exception, and nobody rethrows it");
     }
 }
 
@@ -554,14 +554,6 @@ void Detail::addTask(std::packaged_task<void()> && task) {
     pool().addTask(std::move(task));
 }
 
-void Detail::waitForBatchAfterThrow(Batch& batch) {
-    try {
-        pool().waitForBatch(batch);
-    } catch (...) {
-        logUnrethrown(std::current_exception());
-    }
-}
-
 void Detail::shareLoop(size_t count, void* body, RunItems run) {
     using Clock = HandOffClock::Clock;
 
@@ -604,6 +596,16 @@ std::chrono::steady_clock::duration Detail::handOffCost() {
 
 size_t Detail::sleepingWorkers() {
     return pool().sleepingWorkers();
+}
+
+Batch::~Batch() {
+    // Asked here, because waitForBatch() would make the pool.
+    if (m_count == 0) return;
+    try {
+        waitForBatch(*this);
+    } catch (...) {
+        logUnrethrown(std::current_exception());
+    }
 }
 
 void addBatch(Batch& batch, size_t count) {
