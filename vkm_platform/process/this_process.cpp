@@ -146,6 +146,9 @@ void listenForStop() {
                 GetLastError()
             );
         }
+#else
+        // nohup starts a program with it ignored, and that stays.
+        if (std::signal(SIGHUP, SIG_IGN) != SIG_IGN) std::signal(SIGHUP, onStopSignal);
 #endif
         return true;
     }();

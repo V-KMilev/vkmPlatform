@@ -862,13 +862,15 @@ TEST("the user's folders are the ones that the environment or the system names")
 #endif
 }
 
-TEST("a process that listens for a stop is told of SIGINT and SIGTERM instead of being killed") {
+TEST("a process that listens for a stop is told of SIGINT, SIGTERM and SIGHUP instead of being killed") {
 #if defined(_WIN32)
     Vkm::Test::skip("the signals are raised here as POSIX raises them");
 #else
-    for (const int stop : {SIGINT, SIGTERM}) {
+    for (const int stop : {SIGINT, SIGTERM, SIGHUP}) {
         const fs::path told = scratch() / ("told" + std::to_string(stop));
         const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
+            // The suite itself may run under nohup.
+            std::signal(stop, SIG_DFL);
             Vkm::Platform::listenForStop();
             std::raise(stop);
             if (Vkm::Platform::stopRequested()) Vkm::Test::writeText(told, "yes");
@@ -876,6 +878,21 @@ TEST("a process that listens for a stop is told of SIGINT and SIGTERM instead of
         CHECK(ended == Vkm::Test::Ended::Returned);
         CHECK(Vkm::Test::readText(told) == "yes");
     }
+#endif
+}
+
+TEST("a process that nohup started goes on when its terminal closes, though it listens for a stop") {
+#if defined(_WIN32)
+    Vkm::Test::skip("the signals are raised here as POSIX raises them");
+#else
+    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
+        // As nohup does before it starts the program.
+        std::signal(SIGHUP, SIG_IGN);
+        Vkm::Platform::listenForStop();
+        std::raise(SIGHUP);
+        CHECK(!Vkm::Platform::stopRequested());
+    });
+    CHECK(ended == Vkm::Test::Ended::Returned);
 #endif
 }
 
