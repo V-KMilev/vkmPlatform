@@ -84,7 +84,7 @@ The headers document every call, and [how it works](docs/how-it-works.md) explai
 
 A `Window` is open for as long as the object lives, and only one can be open at a time. GLFW requires that the window is made, polled and asked on the main thread.
 
-- **It opens on the primary monitor and has no size of its own.** `WindowMode::Fullscreen` takes the whole monitor in the video mode it already shows. `WindowMode::Windowed` fills the monitor's work area, maximized. `setMode` switches between them on the monitor the window is on. A tool that wants a smaller window calls GLFW's `glfwRestoreWindow` and `glfwSetWindowSize` with `glfwWindow()`.
+- **It opens on the primary monitor and has no size of its own.** `WindowMode::Fullscreen` takes the whole monitor in the video mode it already shows, and another one when that monitor is disconnected. `WindowMode::Windowed` fills the monitor's work area, maximized. `setMode` switches between them on the monitor the window is on. A tool that wants a smaller window calls GLFW's `glfwRestoreWindow` and `glfwSetWindowSize` with `glfwWindow()`.
 - **The close button is only a report.** `closeClicked()` says that it was pressed, and the program decides what to do.
 - **The window names no graphics API.** A renderer implements `WindowSurface`, which gives the window its hints, takes the window once it exists, presents each frame and sets the swap interval. The program hands the surface to the window it opens.
 
@@ -184,7 +184,7 @@ Each header is under `vkm_platform/`. The library's own headers are under `vkm_p
 
 `VKM_PLATFORM_BUILD_TESTS` builds the library's suite, in `tests/`. It uses [vkmTest](https://github.com/V-KMilev/vkmTest), so add its target `vkm_test` before the library. Each test is a `TEST("what works")` in `tests/<topic>.cpp`. It becomes a CTest named `vkm_platform: <what works>` and runs in a process of its own. In a project that calls `enable_testing()`, run them with `ctest -L vkm_platform`, and add `-C <config>` under a multi-config generator. Beside them, CTests check the library as a consumer builds it: its includes and its CMake.
 
-The window is tested on GLFW's null platform, which needs no display. That covers its surface, its one monitor, its modes and its callbacks. What only a real desktop has is checked by hand: input arriving in a poll, the close button, how cursor modes and the icon look, the mouse's own movement, a second monitor, the video mode of a fullscreen window, and how the desktop maximizes and restores a window. Crashes are made in a child process, and the test reads the report they leave.
+The window is tested on GLFW's null platform, which needs no display. That covers its surface, its one monitor, its modes and its callbacks. What only a real desktop has is checked by hand: input arriving in a poll, the close button, how cursor modes and the icon look, the mouse's own movement, a second monitor, one that is disconnected, the video mode of a fullscreen window, and how the desktop maximizes and restores a window. Crashes are made in a child process, and the test reads the report they leave.
 
 ## License
 

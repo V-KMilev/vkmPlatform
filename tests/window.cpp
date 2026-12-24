@@ -151,6 +151,32 @@ TEST("a window opened Fullscreen takes the primary monitor, fills the work area 
     CHECK(glfwGetWindowMonitor(window->glfwWindow()) == glfwGetPrimaryMonitor());
 }
 
+TEST("a fullscreen window whose monitor is disconnected takes another") {
+    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
+    GLFWwindow* handle = window->glfwWindow();
+    InputState input;
+
+    // What GLFW does to a fullscreen window as its monitor is disconnected.
+    const auto loseMonitor = [&] { glfwSetWindowMonitor(handle, nullptr, 0, 0, 640, 480, 0); };
+    loseMonitor();
+    window->poll(input);
+    CHECK(glfwGetWindowMonitor(handle) == glfwGetPrimaryMonitor());
+
+    // A minimized one waits until it is restored.
+    glfwIconifyWindow(handle);
+    loseMonitor();
+    window->poll(input);
+    CHECK(glfwGetWindowMonitor(handle) == nullptr);
+    glfwRestoreWindow(handle);
+    window->poll(input);
+    CHECK(glfwGetWindowMonitor(handle) == glfwGetPrimaryMonitor());
+
+    // A windowed one has none to lose.
+    window->setMode(WindowMode::Windowed);
+    window->poll(input);
+    CHECK(fillsWorkArea(*window));
+}
+
 TEST("a window says whether it is minimized") {
     const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
     CHECK(!window->isMinimized());

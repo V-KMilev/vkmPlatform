@@ -21,7 +21,7 @@ class InputState;
  * Neither mode has a size to choose.
  */
 enum class WindowMode {
-    Fullscreen,  ///< Takes the whole monitor in the video mode it already shows.
+    Fullscreen,  ///< Takes the whole monitor in the video mode it already shows, and another monitor when that one is disconnected.
     Windowed,    ///< Fills the monitor's work area, maximized.
     Count
 };
@@ -163,6 +163,13 @@ class Window {
          */
         void open(const std::string& title, std::unique_ptr<WindowSurface> surface);
 
+        /**
+         * @brief Put the window in @p windowMode, on the monitor it is on, whatever mode it is in.
+         *
+         * While the monitor shows no video mode this changes nothing, which is logged once.
+         */
+        void place(WindowMode windowMode);
+
         /// Set GLFW's cursor mode, and keep the pointer movement this causes out of the next poll's step.
         void applyCursor();
 
@@ -171,6 +178,8 @@ class Window {
 
         /**
          * @brief Give @p input the keys and buttons kept since the last poll or pump, then GLFW's new events.
+         *
+         * A fullscreen window that has lost its monitor then takes another.
          */
         void pollInto(InputState& input);
 

@@ -12,7 +12,9 @@ A `Window` is one GLFW window. It is open from its constructor to its destructor
 
 **A fullscreen window** is created fullscreen. Creating it hidden and then switching it would fail: on Wayland it would never be shown, and on Windows it would be shown without the focus. It asks for the monitor's current refresh rate as well as its size, because otherwise GLFW takes the fastest mode of that size and the display changes mode.
 
-**A windowed window** is made hidden, placed, and then shown, so it never appears anywhere else first. It is sized so that its frame fills the monitor's work area, and then it is maximized. The size is the one it returns to when it is restored. It also matters on Windows, which keeps a window maximized if it was maximized before it went fullscreen, so maximizing it again changes nothing. Once it is maximized, the desktop fits the frame to the screen, however it draws the frame. One rule places the window for both the constructor and `setMode`.
+**A fullscreen window whose monitor is disconnected takes another.** GLFW takes it off the monitor and leaves it a framed window in the desktop's corner. The next poll makes it fullscreen again, on the monitor it then overlaps most. While no monitor is left, every poll tries again. A minimized window waits until it is restored, because GLFW shows a window that it puts on a monitor.
+
+**A windowed window** is made hidden, placed, and then shown, so it never appears anywhere else first. It is sized so that its frame fills the monitor's work area, and then it is maximized. The size is the one it returns to when it is restored. It also matters on Windows, which keeps a window maximized if it was maximized before it went fullscreen, so maximizing it again changes nothing. Once it is maximized, the desktop fits the frame to the screen, however it draws the frame. One rule places the window for the constructor, for `setMode` and after a lost monitor.
 
 GLFW keeps each hint for every window made later, and ImGui's detached panels are such windows. The window therefore puts back the two hints it sets for itself, which hide it and choose its refresh rate, as soon as it is made.
 

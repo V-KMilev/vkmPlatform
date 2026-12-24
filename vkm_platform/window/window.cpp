@@ -295,6 +295,10 @@ void Window::pollInto(InputState& input) {
     m_input = &input;
     glfwPollEvents();
     m_input = nullptr;
+
+    // GLFW takes a fullscreen window off a monitor that is disconnected and leaves it framed. A minimized one waits until it is restored, because taking a monitor would show it.
+    const bool lost = m_mode == WindowMode::Fullscreen && glfwGetWindowMonitor(m_handle) == nullptr;
+    if (lost && !m_minimized) place(WindowMode::Fullscreen);
 }
 
 void Window::present() {
@@ -321,10 +325,13 @@ void Window::setTitle(const std::string& title) {
 void Window::setMode(WindowMode windowMode) {
     if (!VKM_GUARD(windowMode != WindowMode::Count, "WindowMode::Count names no mode")) return;
     if (windowMode == m_mode) return;
+    place(windowMode);
+}
 
+void Window::place(WindowMode windowMode) {
     const std::optional<Placement> placed = placement(getCurrentMonitor(m_handle), windowMode);
     if (!placed) {
-        if (firstRefusal("setMode")) {
+        if (firstRefusal("place")) {
             LOG_ERROR("Failed to get the video mode of the window's monitor; the window stays as it is");
         }
         return;
