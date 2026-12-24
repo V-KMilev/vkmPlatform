@@ -25,6 +25,7 @@ GLFW keeps each hint for every window made later, and ImGui's detached panels ar
 - The pointer's position is kept by callback and handed over once per poll, so its step is the movement of the whole frame. A pump hands it over without a step (`warpTo`), because movement during a long startup belongs to no frame.
 - GLFW reports no position when the pointer leaves the window, and its last report is still inside. The window asks for the position at that moment.
 - Entering and leaving `CursorMode::Disabled` moves the cursor, although the user did not move it. The next poll takes the new position without a step.
+- While the cursor is `Disabled`, the pointer moves by the mouse's own steps (GLFW's raw mouse motion), without the desktop's speed and acceleration. A view that the mouse turns then turns as far for the same movement of the hand, however fast it was made. Where the system gives no such steps, as X11 without XInput2, the pointer moves as the desktop moves it.
 
 **The close button** only leaves a report. Its callback sets a mark, and the next poll takes it (`closeClicked`). Nothing closes by itself: the caller ends its loop, or asks the user first.
 

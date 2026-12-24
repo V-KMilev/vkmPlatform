@@ -179,6 +179,12 @@ TEST("setting the cursor mode that the window already has makes no GLFW call") {
     CHECK(glfwGetInputMode(window->glfwWindow(), GLFW_CURSOR) == GLFW_CURSOR_HIDDEN);
 }
 
+TEST("a disabled cursor takes the mouse's own movement, without the desktop's acceleration") {
+    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
+    window->setCursorMode(CursorMode::Disabled);
+    CHECK(glfwGetInputMode(window->glfwWindow(), GLFW_RAW_MOUSE_MOTION) == GLFW_TRUE);
+}
+
 TEST("asking for the mode or the vsync that the window already has changes nothing") {
     auto surface             = std::make_unique<TestSurface>();
     const TestSurface& asked = *surface;

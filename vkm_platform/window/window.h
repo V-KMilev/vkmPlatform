@@ -30,7 +30,7 @@ enum class WindowMode {
 enum class CursorMode {
     Normal,    ///< Visible, and free to leave the window.
     Hidden,    ///< Invisible, and free to leave the window.
-    Disabled,  ///< Invisible, and kept in the window.
+    Disabled,  ///< Invisible, and kept in the window. The pointer moves as the mouse does, without the desktop's speed and acceleration, where the system tells that.
     Captured   ///< Visible, and kept in the window.
 };
 

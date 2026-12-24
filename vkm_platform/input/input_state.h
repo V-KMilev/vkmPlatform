@@ -95,10 +95,10 @@ class InputState {
         /// The cursor's Y, in the window's screen coordinates from the top.
         double y() const { return m_y; }
 
-        /// How far the cursor moved along X this frame, in screen coordinates.
+        /// How far the cursor moved along X this frame, in screen coordinates, or in the mouse's own steps while the window's cursor is Disabled.
         double deltaX() const { return m_deltaX; }
 
-        /// How far the cursor moved along Y this frame, in screen coordinates.
+        /// How far the cursor moved along Y this frame, in screen coordinates, or in the mouse's own steps while the window's cursor is Disabled.
         double deltaY() const { return m_deltaY; }
 
         /// How many notches the wheel turned this frame, positive away from the user.

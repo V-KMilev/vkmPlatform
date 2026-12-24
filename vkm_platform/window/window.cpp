@@ -258,6 +258,9 @@ void Window::open(const std::string& title, std::unique_ptr<WindowSurface> surfa
         glfwShowWindow(m_handle);
     }
 
+    // GLFW reads the mouse itself only while the cursor is Disabled.
+    if (glfwRawMouseMotionSupported()) glfwSetInputMode(m_handle, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+
     // This also gives the first poll its starting pointer position.
     applyCursor();
 
