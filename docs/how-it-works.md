@@ -37,7 +37,7 @@ GLFW keeps each hint for every window made later, and ImGui's detached panels ar
 
 Every key is one row of `VKM_PLATFORM_KEYS` in `input/key.h`, and every button is one row of `VKM_PLATFORM_BUTTONS`. A row holds the key, its name and the suffix of its GLFW code. The enum, the names (`input/key.cpp`) and the codes (`detail/glfw_codes.cpp`) are all expanded from that list, so they cannot disagree.
 
-The rows are in the order of GLFW's codes, up to GLFW's last code. A compile-time check holds both. The order lets a code be found by bisection, and a walk over the keys meets them in the order of the codes. The check on the last code means that a GLFW with a new key fails to compile until the key has a row. The window drops the event of a code that no key has, such as `GLFW_KEY_UNKNOWN`.
+The rows are in the order of GLFW's codes, up to GLFW's last code. A compile-time check holds both. The order lets a code be found by bisection, and a walk over the keys meets them in the order of the codes. The check on the last code means that a GLFW that adds a key after it fails to compile until the key has a row. The window drops the event of a code that no key has, such as `GLFW_KEY_UNKNOWN`.
 
 ## The device state
 
