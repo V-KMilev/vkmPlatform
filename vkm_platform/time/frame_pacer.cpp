@@ -57,8 +57,8 @@ void FramePacer::setRate(int rate) {
     rate = rate > 0 ? rate : 0;
     if (rate == m_rate) return;
     m_rate = rate;
-    if (rate > 0) LOG_INFO("Frames held to %d a second", rate);
-    else          LOG_INFO("Frames run as fast as they come");
+    if (rate > 0) LOG_DEBUG("Frames held to %d a second", rate);
+    else          LOG_DEBUG("Frames run as fast as they come");
 }
 
 void FramePacer::wait() {

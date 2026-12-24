@@ -8,7 +8,7 @@
 namespace {
 
 void openLog(const Vkm::Test::Case&) {
-    Vkm::Log::open(Vkm::Test::logPath(), "VKM-TESTS", Vkm::Log::Level::Info);
+    Vkm::Log::open(Vkm::Test::logPath(), "VKM-TESTS", Vkm::Log::Level::Debug);
 }
 
 void closeLog(const Vkm::Test::Case&) {

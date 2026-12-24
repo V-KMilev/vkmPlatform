@@ -88,7 +88,7 @@ TEST("sleepUntil() never returns before its time, and at once when the time has 
     pacer.sleepUntil(Clock::time_point::min());
 }
 
-TEST("a change of rate is logged once, with the library's name and the FRAME category") {
+TEST("a change of rate is logged once, as a debug line with the library's name and the FRAME category") {
     FramePacer pacer;
     pacer.setRate(144);
     pacer.setRate(144);
@@ -102,6 +102,7 @@ TEST("a change of rate is logged once, with the library's name and the FRAME cat
         if (line->category != "FRAME") continue;
         ++lines;
         CHECK(line->suffix == "VKM-PLATFORM");
+        CHECK(line->level == Vkm::Log::Level::Debug);
     }
     CHECK(lines == 2);
     CHECK(Vkm::Test::countInLog("Frames held to 144 a second") == 1);
