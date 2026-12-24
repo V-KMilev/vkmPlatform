@@ -20,6 +20,8 @@ struct Program;
  *
  * Both its outputs are read on a thread of this object's own, so a program that fills one never blocks on the other. Standard error is what it says while it runs: poll takeOutput() and running() each frame. Standard output is a tool's answer: read answer() once the program has exited. Its standard input is empty.
  *
+ * Call it from one thread at a time. Only takeOutput() and running() may also be called while another thread is in stop(), which can take as long as the grace.
+ *
  * It inherits no handle of this process but those three. On Linux it starts with no signal blocked, and with SIGTERM and SIGPIPE at their defaults; any other signal this process ignores, it ignores too.
  *
  * stop() ends the program and everything it started, and so does destroying this object. If this process dies without stopping it, Windows ends all of them. Linux sends SIGTERM to the program alone, when the thread that started it ends, so start it from a thread that lives as long as the program should.
