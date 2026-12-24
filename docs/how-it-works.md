@@ -160,7 +160,7 @@ When a console closes, Windows ends the process as soon as its handler returns. 
 **On Windows:**
 
 - An exception that nothing handles reaches the filter, and `abort()` reaches the handler of its signal. Both write the same text. Afterwards the filter hands the exception to the filter installed before it, or lets the system end the process. The abort's handler calls the handler before it.
-- The modules' unwind tables lead from frame to frame, starting where the crash stopped. Some functions have no table entry: Clang writes none for a leaf function that keeps no frame. The x64 rules say that such a function's return address is at the top of the stack, so the walk reads it there. For an abort, the walk starts where its signal called the handler.
+- The modules' unwind tables lead from frame to frame, starting where the crash stopped. Some functions have no table entry: Clang writes none for a leaf function that keeps no frame. The x64 rules say that such a function's return address is at the top of the stack, so the walk reads it there. For an abort, the walk starts in the handler of its signal, and the report leaves that handler's own frames out.
 - Each address is an offset in its module, which `llvm-addr2line --relative-address` reads.
 - A minidump is written beside the report, with `MiniDumpWriteDump`. It runs inside the crashed process and may allocate, so it comes after the text.
 
