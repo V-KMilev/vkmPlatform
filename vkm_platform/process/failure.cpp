@@ -423,7 +423,7 @@ size_t readStack(const CONTEXT* stopped, void** frames) {
     }
     return count;
 #else
-    // This starts at this very frame, and addStack() leaves out the handler's.
+    // This starts at this very frame, and sayStack() leaves out the handler's.
     static_cast<void>(stopped);
     return RtlCaptureStackBackTrace(0, MOST_FRAMES, frames, nullptr);
 #endif
