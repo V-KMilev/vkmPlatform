@@ -36,6 +36,9 @@ set_target_properties(vkm_platform_test_module PROPERTIES
 )
 if(WIN32)
     set_target_properties(vkm_platform_test_module PROPERTIES PREFIX "")
+else()
+    # It crashes on purpose. UndefinedBehaviorSanitizer would end the program before the crash.
+    target_compile_options(vkm_platform_test_module PRIVATE -fno-sanitize=undefined)
 endif()
 add_dependencies(vkm_platform_tests vkm_platform_test_module)
 
