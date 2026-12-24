@@ -124,7 +124,7 @@ More: [threads](docs/how-it-works.md#threads).
 - **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone. The claim ends with the process, even in a crash.
 - **This process:** `executableDir`, `userConfigDir`, `userStateDir` and `userDocumentsDir` give the folders a program needs. `listenForStop` and `stopRequested` let it leave its loop when the system asks it to stop. `attachParentConsole` lets a Windows GUI program print to the console it was started from.
 - **Failures:** after `reportCrashes`, a crash leaves a report of what crashed, where, and its stack. `showFailure` tells the person at the screen why a program could not start.
-- **`VKM_PLATFORM_PREFER_DISCRETE_GPU()`** asks a laptop with two GPUs for the discrete one.
+- **`VKM_PLATFORM_PREFER_DISCRETE_GPU()`** asks a Windows laptop with two GPUs for the discrete one. On Linux it does nothing.
 
 More: [processes](docs/how-it-works.md#processes).
 
