@@ -142,7 +142,7 @@ git submodule add https://github.com/V-KMilev/vkmPlatform.git modules/vkmPlatfor
 git submodule update --init --recursive modules/vkmPlatform
 ```
 
-Then `add_subdirectory` it, after the one target it needs and does not bring: `vkm_log`, which it logs through. The build stops and says so when that target is missing. Link `vkm_platform`, a static library that can also be linked into a shared library of your own. Include headers by the library's folder, and find everything in `Vkm::Platform`:
+Then `add_subdirectory` it, after the one target it needs and does not bring: `vkm_log` of [vkmLog](https://github.com/V-KMilev/vkmLog), which it logs through. The build stops and says so when that target is missing. Link `vkm_platform`, a static library that can also be linked into a shared library of your own. Include headers by the library's folder, and find everything in `Vkm::Platform`:
 
 ```cpp
 #include "vkm_platform/window/window.h"
