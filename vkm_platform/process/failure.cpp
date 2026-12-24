@@ -44,6 +44,8 @@ namespace {
 
 constexpr size_t MOST_FRAMES = 64;  ///< How many frames a report reads, from the top of the stack. The report says when the stack goes deeper.
 
+constexpr uint32_t REPORT_STACK_BYTES = 64 * 1024;  ///< What a thread keeps for its own overflow's report: on Windows for the minidump too, on Linux also for a sanitizer's large frames.
+
 #if defined(_WIN32)
 using Detail::LONGEST_PATH;
 
@@ -603,8 +605,8 @@ struct CrashStack::Kept {
 };
 
 CrashStack::CrashStack() : m_kept(std::make_unique<Kept>()) {
-    // The frame of the processor's registers that the system puts on the stack, which grows with them, and what the system holds a handler to need.
-    const size_t bytes = static_cast<size_t>(sysconf(_SC_MINSIGSTKSZ)) + static_cast<size_t>(sysconf(_SC_SIGSTKSZ));
+    // The system first puts the processor's registers there, in a frame that grows with them.
+    const size_t bytes = static_cast<size_t>(sysconf(_SC_MINSIGSTKSZ)) + REPORT_STACK_BYTES;
     m_kept->stack.reset(new char[bytes]);
     stack_t stack{};
 
@@ -621,8 +623,6 @@ CrashStack::~CrashStack() {
 }
 #else
 struct CrashStack::Kept {};
-
-constexpr ULONG REPORT_STACK_BYTES = 64 * 1024;  ///< What a thread keeps for its own overflow's report and minidump.
 
 CrashStack::CrashStack() {
     ULONG guarantee = REPORT_STACK_BYTES;

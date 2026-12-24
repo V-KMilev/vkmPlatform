@@ -306,7 +306,7 @@ stack_t g_kept{};        ///< The stack that a CrashStack keeps for the overflow
 int     g_used[2] = {};  ///< The pipe that gives how many of its bytes the report wrote to, and then how many it has.
 #endif
 
-TEST("the report of a stack overflow fits in the stack the system holds a signal handler to need") {
+TEST("the report of a stack overflow fits in the stack that is kept for it") {
 #if defined(_WIN32)
     Vkm::Test::skip("Windows gives the program no way to look at the stack it keeps");
 #else
@@ -345,7 +345,6 @@ TEST("the report of a stack overflow fits in the stack the system holds a signal
     CHECK(reportIn(scratch() / "reports").find(DEEPER) != std::string::npos);
     CHECK(said[0] > 0);
     CHECK(said[0] < said[1]);
-    CHECK(said[1] == static_cast<size_t>(sysconf(_SC_MINSIGSTKSZ)) + static_cast<size_t>(sysconf(_SC_SIGSTKSZ)));
 #endif
 }
 
