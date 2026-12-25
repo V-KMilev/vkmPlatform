@@ -66,6 +66,7 @@ vkm_test_includes("vkm_platform: every file includes only headers that it is all
         "dbghelp.h in failure.cpp"
         "linux/close_range.h in child_process.cpp"
         "linux/futex.h in thread_pool.cpp"
+        "pthread.h in thread_local_objects.cpp"
         "dlfcn.h|execinfo.h|fcntl.h|link.h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
         "tracy/Tracy.hpp in profile.h"
 )

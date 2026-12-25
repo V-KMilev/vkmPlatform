@@ -20,6 +20,7 @@
 // - "heed" and a file: writes "listening" into the file once it listens for a stop, and "asked" when it is asked.
 // - "input": answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
 // - "fail": tells the person running it that it stops, and exits with 3.
+// - "own": makes an object of its thread's own, which answers "destroyed" as the program ends.
 //
 // Four modes crash, after reportCrashes() with the folder they are given:
 //
@@ -97,6 +98,10 @@ void sayWhole(bool answer, const char* said) {
     static_cast<void>(wrote);
 #endif
 }
+
+struct Own {
+    ~Own() { sayWhole(true, "destroyed\n"); }
+};
 
 // This runs while a crash is handled, so it goes past the C library's buffers.
 void sayHandedOn() {
@@ -268,6 +273,10 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "fail") == 0) {
         Vkm::Platform::showFailure("The listener stops", "the suite asked it to fail");
         return 3;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "own") == 0) {
+        thread_local const Own t_own;
+        return 0;
     }
     if (argc > 2 && std::strcmp(argv[1], "heed") == 0) {
         Vkm::Platform::listenForStop();

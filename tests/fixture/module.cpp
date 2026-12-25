@@ -1,4 +1,4 @@
-// A dynamic library for the suite to load. It exports one function that returns a number, six that crash, and one that makes the library crash when it is unloaded.
+// A dynamic library for the suite to load. It exports one function that returns a number, six that crash, one that makes the library crash when it is unloaded, and one that gives the calling thread an object of its own.
 
 #include <cstdint>
 
@@ -17,6 +17,10 @@ volatile int       g_calls   = 0;                      ///< Counted up after eac
 volatile int       g_deepest = 1 << 30;                ///< A depth no stack reaches, which the compiler cannot see.
 
 void (*volatile g_meanwhile)() = nullptr;  ///< What the unload calls before it crashes, or null when it does not.
+
+struct Own {
+    ~Own() { g_calls = g_calls + 1; }
+};
 
 } // namespace
 
@@ -50,6 +54,8 @@ VKM_FIXTURE_EXPORT int vkmFixtureOverflow(int depth) {
 }
 
 VKM_FIXTURE_EXPORT void vkmFixtureCrashAtUnload(void (*meanwhile)()) { g_meanwhile = meanwhile; }
+
+VKM_FIXTURE_EXPORT void vkmFixtureOwnObject() { thread_local const Own t_own; }
 
 namespace {
 

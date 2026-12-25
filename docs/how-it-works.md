@@ -88,6 +88,8 @@ Once made, the pool never changes its size, because its workers are already runn
 
 When an item throws, the rest of its piece is skipped. The pieces are in the order of their items, so the throw of the lowest piece is that of the lowest index.
 
+**GCC for Windows would destroy a thread's own objects too late.** It allocates each `thread_local` object for its thread, and frees that memory as the thread ends. The C runtime destroys the objects only after that, so a `std::vector` among them frees an address that is no longer its own, and now and then the program ends there. The library therefore defines the function that registers such an object (`thread_local_objects.cpp`). The linker then does not take the C runtime's, and each object is destroyed while its memory stands. A dynamic library that gave a thread an object stays loaded until that object is destroyed, as on Linux. All of this holds for a program that links `vkm_platform`, without a call.
+
 ## Processes
 
 ### A child process
