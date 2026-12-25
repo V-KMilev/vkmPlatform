@@ -291,12 +291,14 @@ TEST("a report names every frame whole, however long its library's path is") {
 #endif
     const std::string report = reportIn(folder);
     CHECK(report.find("Crashed: ") != std::string::npos);
-    size_t frames = 0;
-    for (; !frameLine(report, frames).empty(); ++frames) {
-        CHECK(frameLine(report, frames).find(library.string()) != std::string::npos);
-    }
+    const auto inLibrary = [&](size_t frame) { return frameLine(report, frame).find(library.string()) != std::string::npos; };
+    size_t frame = 0;
+    // In a sanitizer's build the stack can run out in a function of the sanitizer, whose frames are then on top.
+    while (!frameLine(report, frame).empty() && !inLibrary(frame)) ++frame;
+    REQUIRE(inLibrary(frame));
+    for (; !frameLine(report, frame).empty(); ++frame) CHECK(inLibrary(frame));
     // On Linux the handler's own frames are among the 64, and the report leaves them out.
-    CHECK(frames > 56);
+    CHECK(frame > 56);
     REQUIRE(report.size() > DEEPER.size());
     CHECK(report.compare(report.size() - DEEPER.size(), std::string::npos, DEEPER) == 0);
 }
