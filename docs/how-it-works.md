@@ -131,6 +131,12 @@ A `FileLock` is a lock that the system holds, `flock` on Linux and `LockFileEx` 
 
 A Windows lock is mandatory: it blocks the reads and writes of every other handle, even in the same process. A claimed log could then not be written. So the lock is on one byte that lies past the end of any real file.
 
+### A file's flush
+
+`flushToDisk` calls `fsync` on Linux and `FlushFileBuffers` on Windows. It opens the file by its path, which is enough: the system then writes all that it has of the file in memory, whichever handle that came from. Nobody can say beforehand how long that takes, because the disk may first have other writes to finish.
+
+A program that renames a new file over an old one, and needs one of the two after a power cut, flushes the new one before the rename. Otherwise the disk may hold the new name before the new file's data, and a power cut in between can leave an empty file. A program that cannot wait may rename first and flush on another thread. That makes the time in which a cut can hurt short, and does not end it.
+
 ### This process
 
 `executableDir` asks the system (`/proc/self/exe`, `GetModuleFileNameW`).
