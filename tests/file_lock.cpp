@@ -65,12 +65,15 @@ TEST("a second claim on a file is refused until the first is gone, even in the s
         CHECK(fs::exists(path));
         const FileLock second(path);
         CHECK(!second.held());
+        CHECK(second.heldElsewhere());
         const FileLock moved(std::move(first));
         CHECK(moved.held());
+        CHECK(!moved.heldElsewhere());
         CHECK(!FileLock(path).held());
     }
     const FileLock again(path);
     CHECK(again.held());
+    CHECK(!again.heldElsewhere());
     // Someone holds it, which is not a failure.
     CHECK(Vkm::Test::logText().empty());
 }
@@ -118,9 +121,11 @@ TEST("assigning a claim over another one lets go of the file that it held") {
     CHECK(!FileLock(second).held());
 }
 
-TEST("a claim on a file that cannot be opened is refused and logs why") {
+TEST("a claim on a file that cannot be opened is refused and logs why, and nobody else is said to hold it") {
     const fs::path path = scratch() / "missing" / "claim";
-    CHECK(!FileLock(path).held());
+    const FileLock claim(path);
+    CHECK(!claim.held());
+    CHECK(!claim.heldElsewhere());
     CHECK(Vkm::Test::logText().find("Cannot open '" + path.string() + "' to claim it") != std::string::npos);
 }
 
@@ -129,6 +134,7 @@ TEST("a claim that fails for any reason but another holder logs why") {
     // The null device opens like a file, but the system puts no lock on it.
     const FileLock device(fs::path("NUL"));
     if (device.held()) Vkm::Test::skip("this system's null device takes a lock");
+    CHECK(!device.heldElsewhere());
     CHECK(Vkm::Test::logText().find("'NUL'") != std::string::npos);
 #else
     Vkm::Test::skip("every file Linux opens here takes a flock, or is refused it for its holder");

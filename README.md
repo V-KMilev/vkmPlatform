@@ -121,7 +121,7 @@ More: [threads](docs/how-it-works.md#threads).
 
 - **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started.
 - **`DynamicLibrary`** loads a library and finds its symbols. It can load a copy, so that the original can be rebuilt while the program runs.
-- **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone. The claim ends with the process, even in a crash.
+- **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone, and `heldElsewhere()` tells a claim that was refused from one that failed. The claim ends with the process, even in a crash.
 - **`flushToDisk`** waits until the disk holds what was written to a file.
 - **`replaceFile`** renames a file over another in one step. On Windows it waits, for as long as you choose, while another program has one of them open.
 - **This process:** `executableDir`, `userConfigDir`, `userStateDir` and `userDocumentsDir` give the folders a program needs. `listenForStop` and `stopRequested` let it leave its loop when the system asks it to stop. `attachParentConsole` lets a Windows GUI program print to the console it was started from.
