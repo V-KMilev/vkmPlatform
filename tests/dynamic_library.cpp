@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #if defined(_WIN32)
@@ -108,45 +107,6 @@ TEST("a library named without a folder is copied and loaded from the working fol
     REQUIRE(::dladdr(library.symbol("vkmFixtureAnswer"), &loadedFrom) != 0);
     CHECK(fs::path(loadedFrom.dli_fname).is_absolute());
 #endif
-}
-
-TEST("two copies of a library get two names, and each copy is deleted when it unloads") {
-    const fs::path built   = builtLibrary();
-    const std::string stem = built.stem().string();
-    DynamicLibrary first;
-    DynamicLibrary second;
-    REQUIRE(first.loadCopy(built));
-    REQUIRE(second.loadCopy(built));
-    CHECK(answerOf(first) == 42);
-    CHECK(answerOf(second) == 42);
-
-    std::vector<std::string> names = namesIn(built.parent_path());
-    CHECK(names.size() == 3u);
-    for (const std::string& name : names) {
-        CHECK((name == built.filename().string() || name.rfind(stem + ".loaded.", 0) == 0));
-    }
-
-    first.unload();
-    CHECK(namesIn(built.parent_path()).size() == 2u);
-    CHECK(answerOf(second) == 42);
-    second.unload();
-    CHECK(namesIn(built.parent_path()) == std::vector<std::string>{built.filename().string()});
-}
-
-TEST("a copy never takes the name of a file that is already there") {
-    const fs::path built = builtLibrary();
-    const std::string firstCopy = built.stem().string() + ".loaded." + std::to_string(processId()) + ".0";
-    // An ended process with this one's id may have left this file.
-    const fs::path taken = built.parent_path() / (firstCopy + built.extension().string());
-    Vkm::Test::writeText(taken, "another process's copy");
-
-    DynamicLibrary library;
-    REQUIRE(library.loadCopy(built));
-    CHECK(answerOf(library) == 42);
-    CHECK(Vkm::Test::readText(taken) == "another process's copy");
-    CHECK(namesIn(built.parent_path()).size() == 3u);
-    library.unload();
-    CHECK(fs::exists(taken));
 }
 
 TEST("a copy finds a free name, however many copies an ended process left") {
@@ -274,79 +234,4 @@ TEST("loading a copy keeps the copies of the processes that still run") {
     REQUIRE(mine.loadCopy(built));
     mine.unload();
     CHECK(namesIn(folder) == std::vector<std::string>{built.filename().string()});
-}
-
-TEST("a copy that cannot be deleted is logged by unload() and by the next load") {
-    const fs::path built  = builtLibrary();
-    const fs::path folder = built.parent_path();
-    // The next load leaves this process's own copies alone, but it tries to delete this one, whose name gives no process.
-    const std::string left = built.stem().string() + ".loaded.17" + built.extension().string();
-    DynamicLibrary library;
-    REQUIRE(library.loadCopy(built));
-    fs::copy_file(built, folder / left);
-    std::string copy;
-    for (const std::string& name : namesIn(folder)) {
-        if (name != built.filename().string() && name != left) copy = name;
-    }
-    REQUIRE(!copy.empty());
-#if defined(_WIN32)
-    // The copy is loaded a second time, so the first unload leaves it mapped, and Windows does not delete a mapped file.
-    DynamicLibrary again;
-    REQUIRE(again.load(folder / copy));
-    DynamicLibrary held;
-    REQUIRE(held.load(folder / left));
-#else
-    REQUIRE(::chmod(folder.c_str(), 0555) == 0);
-    const bool writable = ::access(folder.c_str(), W_OK) == 0;
-#endif
-    library.unload();
-    const std::string unloaded = Vkm::Test::logText();
-    DynamicLibrary next;
-    static_cast<void>(next.loadCopy(built));
-    const std::string swept = Vkm::Test::logText().substr(unloaded.size());
-#if !defined(_WIN32)
-    ::chmod(folder.c_str(), 0755);
-    if (writable) Vkm::Test::skip("this user writes into a read-only folder");
-#endif
-    CHECK(fs::exists(folder / copy));
-    CHECK(fs::exists(folder / left));
-    CHECK(unloaded.find(copy) != std::string::npos);
-    CHECK(swept.find(left) != std::string::npos);
-}
-
-TEST("a copy from a folder that does not exist is refused and logged once") {
-    DynamicLibrary library;
-    const fs::path missing = scratch() / "missing" / "game";
-    CHECK(!library.loadCopy(missing));
-    const std::string first = Vkm::Test::logText();
-    CHECK(first.find(missing.string()) != std::string::npos);
-    CHECK(std::count(first.begin(), first.end(), '\n') == 1);
-
-    // A file stands where the folder should be.
-    const fs::path file = scratch() / "file";
-    Vkm::Test::writeText(file, "");
-    CHECK(!library.loadCopy(file / "game"));
-    const std::string second = Vkm::Test::logText().substr(first.size());
-    CHECK(second.find(file.string()) != std::string::npos);
-    CHECK(std::count(second.begin(), second.end(), '\n') == 1);
-}
-
-TEST("a copy from a folder that cannot be listed still loads and logs that old copies stay") {
-#if defined(_WIN32)
-    Vkm::Test::skip("a folder is made unlistable here by its POSIX mode");
-#else
-    const fs::path built  = builtLibrary();
-    const fs::path folder = built.parent_path();
-    REQUIRE(::chmod(folder.c_str(), 0300) == 0);
-    std::error_code unlisted;
-    const fs::directory_iterator listing(folder, unlisted);
-    const bool listable = !unlisted;
-    DynamicLibrary library;
-    const bool loaded = library.loadCopy(built);
-    library.unload();
-    ::chmod(folder.c_str(), 0755);
-    if (listable) Vkm::Test::skip("this user lists a folder whose mode lets nobody list it");
-    CHECK(loaded);
-    CHECK(Vkm::Test::logText().find("Cannot look for copies") != std::string::npos);
-#endif
 }

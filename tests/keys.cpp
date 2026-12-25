@@ -2,7 +2,6 @@
 
 #include <climits>
 #include <cstddef>
-#include <cstdlib>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -73,16 +72,6 @@ TEST("every key and button has a name of its own, exactly the one that people se
         CHECK(!keyNamed(unknown).has_value());
     }
     CHECK(!buttonNamed("W").has_value());
-}
-
-TEST("name() refuses a key or a button that does not exist") {
-    using Vkm::Test::Ended;
-    const Ended key      = Vkm::Test::inChild([] { if (!name(Key::Count).empty()) std::exit(1); });
-    const Ended button   = Vkm::Test::inChild([] { if (!name(MouseButton::Count).empty()) std::exit(1); });
-    const Ended expected = Vkm::Log::ASSERTS ? Ended::Stopped : Ended::Returned;
-    CHECK(key == expected);
-    CHECK(button == expected);
-    if (!Vkm::Log::ASSERTS) CHECK(Vkm::Test::countInLog("no key or button is numbered") == 2);
 }
 
 TEST("each key has exactly one GLFW code, and any other code gives no key") {

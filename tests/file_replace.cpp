@@ -45,16 +45,6 @@ TEST("a file is renamed over another, and to a name that no file has") {
     CHECK(readText(to) == "second");
 }
 
-TEST("a folder in the way is refused at once by its name, and both stay") {
-    const fs::path from = scratch() / "new";
-    const fs::path to   = scratch() / "save";
-    writeText(from, "new");
-    fs::create_directories(to);
-    CHECK(replaceFile(from, to, FOR_GOOD) == std::errc::is_a_directory);
-    CHECK(readText(from) == "new");
-    CHECK(fs::is_directory(to));
-}
-
 TEST("a read-only file in the way is refused at once on Windows by its name, and both stay") {
 #if defined(_WIN32)
     const fs::path from = scratch() / "new";

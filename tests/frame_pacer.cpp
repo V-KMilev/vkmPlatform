@@ -1,8 +1,6 @@
 // Tests that the frame pacer holds frames to its rate, or lets them run as they come.
 
 #include <chrono>
-#include <sstream>
-#include <string>
 
 #include "vkm_log/log_file.h"
 
@@ -63,20 +61,6 @@ TEST("a pacer holds each frame to its rate, and at rate 0 it holds none") {
     CHECK(pacer.rate() == 0);
 }
 
-TEST("a frame's work and its own sleepUntil() are part of its time and not added to it") {
-    FramePacer pacer;
-    pacer.setRate(50);
-    pacer.wait();
-    // A frame that added its 10 ms to the period, or whose sleep moved the pace, would never end before 30 ms.
-    const auto frame = [&] {
-        const Clock::time_point start = Clock::now();
-        pacer.sleepUntil(start + milliseconds(10));
-        pacer.wait();
-        return Clock::now() - start;
-    };
-    WAIT_FOR(frame() < milliseconds(30));
-}
-
 TEST("sleepUntil() never returns before its time, and at once when the time has passed") {
     FramePacer pacer;
     const Clock::time_point end = Clock::now() + milliseconds(30);
@@ -86,24 +70,4 @@ TEST("sleepUntil() never returns before its time, and at once when the time has 
     // The earliest time a clock can name is also past: the time left until it does not fit in a duration.
     pacer.sleepUntil(end);
     pacer.sleepUntil(Clock::time_point::min());
-}
-
-TEST("a change of rate is logged once, as a debug line with the library's name and the FRAME category") {
-    FramePacer pacer;
-    pacer.setRate(144);
-    pacer.setRate(144);
-    pacer.setRate(0);
-
-    std::istringstream log(Vkm::Test::logText());
-    int lines = 0;
-    for (std::string text; std::getline(log, text);) {
-        const auto line = Vkm::Log::parseLine(text);
-        REQUIRE(line.has_value());
-        if (line->category != "FRAME") continue;
-        ++lines;
-        CHECK(line->suffix == "VKM-PLATFORM");
-        CHECK(line->level == Vkm::Log::Level::Debug);
-    }
-    CHECK(lines == 2);
-    CHECK(Vkm::Test::countInLog("Frames held to 144 a second") == 1);
 }

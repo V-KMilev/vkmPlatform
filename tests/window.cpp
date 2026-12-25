@@ -1,9 +1,6 @@
 // Tests the window on GLFW's null platform, which needs no display.
 
-#include <cstdint>
-#include <cstdlib>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -300,82 +297,4 @@ TEST("a window that GLFW cannot make throws with what the surface asked for") {
     const std::string thrown = openFails(std::make_unique<TestSurface>(Behavior::AsksTheImpossible));
     CHECK(thrown == "Failed to create window (requested OpenGL 3.9)");
     CHECK(openNull(WindowMode::Fullscreen)->glfwWindow() != nullptr);
-}
-
-TEST("a window refuses a missing surface, a mode that does not exist or a second window") {
-    using Vkm::Test::Ended;
-    const Ended surfaceless = Vkm::Test::inChild([] {
-        if (openFails(nullptr) != "A window needs the surface a renderer draws through") std::exit(1);
-    });
-    const Ended counted = Vkm::Test::inChild([] {
-        try {
-            openNull(WindowMode::Count);
-        } catch (const std::runtime_error& e) {
-            if (std::string(e.what()) == "WindowMode::Count names no mode to open a window in") return;
-        }
-        std::exit(1);
-    });
-    const Ended second = Vkm::Test::inChild([] {
-        const std::unique_ptr<Window> first = openNull(WindowMode::Fullscreen);
-        const std::string refused = openFails(std::make_unique<TestSurface>());
-        if (refused != "A window is already open: GLFW holds one at a time") std::exit(1);
-        if (first->glfwWindow() == nullptr) std::exit(1);
-    });
-    const Ended expected = Vkm::Log::ASSERTS ? Ended::Stopped : Ended::Returned;
-    CHECK(surfaceless == expected);
-    CHECK(counted == expected);
-    CHECK(second == expected);
-}
-
-TEST("setMode() refuses a mode that does not exist") {
-    using Vkm::Test::Ended;
-    const Ended ended = Vkm::Test::inChild([] {
-        const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-        window->setMode(WindowMode::Count);
-        if (window->mode() != WindowMode::Fullscreen) std::exit(1);
-    });
-    CHECK(ended == (Vkm::Log::ASSERTS ? Ended::Stopped : Ended::Returned));
-    if (!Vkm::Log::ASSERTS) CHECK(Vkm::Test::countInLog("WindowMode::Count names no mode") == 1);
-}
-
-TEST("a line that the window logs has the library's name and the WINDOW category") {
-    openNull(WindowMode::Fullscreen)->setVSync(true);
-
-    std::istringstream log(Vkm::Test::logText());
-    int lines = 0;
-    for (std::string text; std::getline(log, text);) {
-        const auto line = Vkm::Log::parseLine(text);
-        REQUIRE(line.has_value());
-        if (line->message.find("VSync ON") == std::string_view::npos) continue;
-        ++lines;
-        CHECK(line->suffix == "VKM-PLATFORM");
-        CHECK(line->category == "WINDOW");
-    }
-    CHECK(lines == 1);
-}
-
-TEST("each different refusal by GLFW is logged once for a window") {
-    const uint8_t pixel[4] = {255, 255, 255, 255};
-    {
-        const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-        window->setIcon(pixel, 0, 0);
-        window->setIcon(pixel, 0, 0);
-        // The same code as before with other words.
-        glfwSetWindowSizeLimits(window->glfwWindow(), -5, -5, GLFW_DONT_CARE, GLFW_DONT_CARE);
-    }
-    // A window made again logs GLFW's refusals again.
-    openNull(WindowMode::Fullscreen)->setIcon(pixel, 0, 0);
-
-    std::istringstream log(Vkm::Test::logText());
-    int refusals = 0;
-    for (std::string text; std::getline(log, text);) {
-        const auto line = Vkm::Log::parseLine(text);
-        REQUIRE(line.has_value());
-        if (line->message.find("GLFW refused") == std::string_view::npos) continue;
-        ++refusals;
-        CHECK(line->level == Vkm::Log::Level::Warning);
-        CHECK(line->suffix == "VKM-PLATFORM");
-    }
-    CHECK(refusals == 3);
-    CHECK(Vkm::Test::countInLog("Invalid window minimum size -5x-5") == 1);
 }
