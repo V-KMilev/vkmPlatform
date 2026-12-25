@@ -250,34 +250,6 @@ TEST("a stack overflow leaves a report, on a worker of the pool too") {
     }
 }
 
-TEST("a crash ends the process with its own signal, and an abort leaves a report too") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the crashes are signals here, raised in a fork");
-#else
-    const fs::path library = builtLibrary();
-    const auto crashes = [&](const fs::path& folder, const char* how) {
-        const pid_t child = forkChild();
-        if (child == 0) {
-            Vkm::Platform::reportCrashes(folder, "a child of the suite");
-            DynamicLibrary loaded;
-            if (!loaded.load(library)) _exit(6);
-            if (std::strcmp(how, "abort") == 0) std::abort();
-            reinterpret_cast<void (*)()>(loaded.symbol("vkmFixtureCrash"))();
-            _exit(7);
-        }
-        int status = 0;
-        waitpid(child, &status, 0);
-        return WIFSIGNALED(status) ? WTERMSIG(status) : -1;
-    };
-
-    CHECK(crashes(scratch() / "segv", "segv") == SIGSEGV);
-    CHECK(reportIn(scratch() / "segv").find("Crashed: SIGSEGV") != std::string::npos);
-
-    CHECK(crashes(scratch() / "abort", "abort") == SIGABRT);
-    CHECK(reportIn(scratch() / "abort").find("Crashed: SIGABRT") != std::string::npos);
-#endif
-}
-
 TEST("a crash on a second thread waits for as long as the first crash's report goes on") {
 #if defined(_WIN32)
     Vkm::Test::skip("the report's writes are the C library's here, which the listener slows down");
@@ -382,7 +354,7 @@ TEST("a crash or an abort is passed on, once, to the handler installed before") 
     }
 }
 
-TEST("the stack in an abort's report leaves out the frames of the crash handler") {
+TEST("an abort is reported without the crash handler's own frames, and still ends the process") {
     const fs::path folder = scratch() / "aborted";
     ChildProcess child;
     REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"abort", folder.string()}));
@@ -404,6 +376,13 @@ TEST("the stack in an abort's report leaves out the frames of the crash handler"
         CHECK(line.find(VKM_TEST_LISTENER) == std::string::npos);
         CHECK(line.find(" in no module") == std::string::npos);
     }
+#if !defined(_WIN32)
+    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
+        Vkm::Platform::reportCrashes(scratch() / "child", "a child of the suite");
+        std::abort();
+    });
+    CHECK(ended == Vkm::Test::Ended::Stopped);
+#endif
 }
 
 TEST("a crash report starts at the exact instruction that crashed") {

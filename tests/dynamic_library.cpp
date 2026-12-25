@@ -1,6 +1,7 @@
 // Tests dynamic libraries and their copies.
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -75,38 +76,34 @@ TEST("a dynamic library loads, gives its symbols and unloads") {
 }
 
 TEST("a library loaded as a copy leaves its original free to be rewritten") {
-    const fs::path built = builtLibrary();
-    DynamicLibrary library;
-    REQUIRE(library.loadCopy(built));
-    CHECK(library.isLoaded());
-    CHECK(answerOf(library) == 42);
-    CHECK(namesIn(built.parent_path()).size() == 2u);
-
-    // As a rebuild does.
-    Vkm::Test::writeText(built, "not a library any more");
-    CHECK(Vkm::Test::readText(built) == "not a library any more");
-    CHECK(answerOf(library) == 42);
-#if defined(_WIN32)
-    CHECK(fs::remove(built));
-#endif
-}
-
-TEST("a library named without a folder is copied and loaded from the working folder") {
-    const fs::path built   = builtLibrary();
     const fs::path working = fs::current_path();
-    fs::current_path(built.parent_path());
-    DynamicLibrary library;
-    const bool loaded = library.loadCopy(built.filename());
-    fs::current_path(working);
-    REQUIRE(loaded);
-    CHECK(answerOf(library) == 42);
-    CHECK(namesIn(built.parent_path()).size() == 2u);
+    for (const bool bare : {false, true}) {
+        const fs::path built = builtLibrary();
+        const fs::path named = bare ? built.filename() : built;
+        std::printf("  %s\n", named.string().c_str());
+        fs::current_path(built.parent_path());
+        DynamicLibrary library;
+        const bool loaded = library.loadCopy(named);
+        fs::current_path(working);
+        REQUIRE(loaded);
+        CHECK(library.isLoaded());
+        CHECK(answerOf(library) == 42);
+        CHECK(namesIn(built.parent_path()).size() == 2u);
 #if !defined(_WIN32)
-    // An empty entry in the library path makes a search look in this folder. The library was loaded by its absolute path.
-    Dl_info loadedFrom{};
-    REQUIRE(::dladdr(library.symbol("vkmFixtureAnswer"), &loadedFrom) != 0);
-    CHECK(fs::path(loadedFrom.dli_fname).is_absolute());
+        // An empty entry in the library path makes a search look in this folder. The library was loaded by its absolute path.
+        Dl_info loadedFrom{};
+        REQUIRE(::dladdr(library.symbol("vkmFixtureAnswer"), &loadedFrom) != 0);
+        CHECK(fs::path(loadedFrom.dli_fname).is_absolute());
 #endif
+
+        // As a rebuild does.
+        Vkm::Test::writeText(built, "not a library any more");
+        CHECK(Vkm::Test::readText(built) == "not a library any more");
+        CHECK(answerOf(library) == 42);
+#if defined(_WIN32)
+        CHECK(fs::remove(built));
+#endif
+    }
 }
 
 TEST("a copy finds a free name, however many copies an ended process left") {
@@ -127,33 +124,12 @@ TEST("a copy finds a free name, however many copies an ended process left") {
 }
 
 TEST("a library is loaded in place only when its folder takes no copy") {
-    // The library is missing, which has nothing to do with the folder, so nothing is loaded in place.
-    DynamicLibrary refused;
-    CHECK(!refused.loadCopy(scratch() / "bin" / "libnothing.so"));
-    CHECK(!refused.isLoaded());
-    CHECK(Vkm::Test::logText().find("libnothing.so") != std::string::npos);
-
-#if defined(_WIN32)
-    Vkm::Test::skip("a folder is made read-only here by its POSIX mode");
-#else
-    const fs::path built = builtLibrary();
-    REQUIRE(::chmod(built.parent_path().c_str(), 0555) == 0);
-    const bool writable = ::access(built.parent_path().c_str(), W_OK) == 0;
+    const fs::path built   = builtLibrary();
+    const fs::path missing = built.parent_path() / "libnothing.so";
     DynamicLibrary library;
-    const bool loaded = library.loadCopy(built);
-    ::chmod(built.parent_path().c_str(), 0755);
-    if (writable) Vkm::Test::skip("this user writes into a read-only folder");
-    CHECK(loaded);
-    CHECK(answerOf(library) == 42);
-    CHECK(namesIn(built.parent_path()) == std::vector<std::string>{built.filename().string()});
-    CHECK(Vkm::Test::logText().find("loads in place") != std::string::npos);
-    library.unload();
-    CHECK(fs::exists(built));
-#endif
-}
+    CHECK(!library.loadCopy(missing));
 
-TEST("a library that cannot be read is refused and not loaded in place") {
-    const fs::path built = builtLibrary();
+    // The library is there, but nobody can read it.
 #if defined(_WIN32)
     // Shared with nobody, as a linker holds what it writes.
     const HANDLE writer = CreateFileW(
@@ -166,21 +142,35 @@ TEST("a library that cannot be read is refused and not loaded in place") {
         nullptr
     );
     REQUIRE(writer != INVALID_HANDLE_VALUE);
-    DynamicLibrary library;
-    const bool loaded = library.loadCopy(built);
+    const bool loadedUnread = library.loadCopy(built);
     CloseHandle(writer);
 #else
     REQUIRE(::chmod(built.c_str(), 0) == 0);
-    const bool readable = ::access(built.c_str(), R_OK) == 0;
-    DynamicLibrary library;
-    const bool loaded = library.loadCopy(built);
+    const bool readable     = ::access(built.c_str(), R_OK) == 0;
+    const bool loadedUnread = library.loadCopy(built);
     ::chmod(built.c_str(), 0755);
     if (readable) Vkm::Test::skip("this user reads a file whose mode lets nobody read it");
 #endif
-    CHECK(!loaded);
+    CHECK(!loadedUnread);
     CHECK(!library.isLoaded());
-    CHECK(Vkm::Test::logText().find("is not loaded") != std::string::npos);
+    for (const fs::path& refused : {missing, built}) {
+        CHECK(Vkm::Test::countInLog("Cannot copy '" + refused.string() + "' to load it, so it is not loaded") == 1);
+    }
     CHECK(namesIn(built.parent_path()) == std::vector<std::string>{built.filename().string()});
+
+#if !defined(_WIN32)
+    REQUIRE(::chmod(built.parent_path().c_str(), 0555) == 0);
+    const bool writable = ::access(built.parent_path().c_str(), W_OK) == 0;
+    const bool loaded   = library.loadCopy(built);
+    ::chmod(built.parent_path().c_str(), 0755);
+    if (writable) Vkm::Test::skip("this user writes into a read-only folder");
+    CHECK(loaded);
+    CHECK(answerOf(library) == 42);
+    CHECK(namesIn(built.parent_path()) == std::vector<std::string>{built.filename().string()});
+    CHECK(Vkm::Test::countInLog("loads in place") == 1);
+    library.unload();
+    CHECK(fs::exists(built));
+#endif
 }
 
 TEST("loading a copy deletes the copies that an ended process left, and nothing else") {

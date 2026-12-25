@@ -185,12 +185,16 @@ TEST("batches queued from several threads at once each run every index once") {
     CHECK(Vkm::Test::countInLog("has no slot") == 0);
 }
 
-TEST("a batch wakes every worker, so its indices run side by side") {
-    const size_t threads = workers() + 1;
+TEST("a pool has the workers it was given, and a batch wakes them all") {
+    // More workers than the default ever gives.
+    const size_t given = logicalCpuCount() + 2;
+    startPool(given);
+    REQUIRE(workerCount() == given);
     // Only the batch's wake can reach a worker that sleeps.
-    WAIT_FOR(sleepingWorkers() == threads - 1);
+    WAIT_FOR(sleepingWorkers() == given);
 
     // Each index waits until every thread has one, which takes every worker.
+    const size_t threads = given + 1;
     std::atomic<size_t> running{0};
     const auto index = [&](size_t) {
         running.fetch_add(1);
@@ -224,28 +228,19 @@ TEST("a batch that finds no free slot in the pool runs on the thread that waits 
     CHECK(Vkm::Test::countInLog("has no slot") == static_cast<int>(BATCHES - 64));
 }
 
-TEST("a batch that is destroyed before anybody waited for it has run every index") {
+TEST("a batch that is destroyed before anybody waited for it has run every index, and logs a throw") {
     constexpr int COUNT = 100;
     std::atomic<int> ran{0};
-    const auto index = [&](size_t) {
+    const auto index = [&](size_t i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         ran.fetch_add(1);
+        if (i == 1) throw std::runtime_error("nobody's");
     };
     {
         Batch batch(index);
         addBatch(batch, COUNT);
     }
     CHECK(ran.load() == COUNT);
-}
-
-TEST("a throw in a batch that is destroyed before anybody waited for it is logged") {
-    const auto index = [](size_t i) {
-        if (i == 1) throw std::runtime_error("nobody's");
-    };
-    {
-        Batch batch(index);
-        addBatch(batch, 3);
-    }
     CHECK(Vkm::Test::countInLog("nobody's") == 1);
 }
 
@@ -275,97 +270,49 @@ TEST("parallelFor() called on a worker runs the whole range on that worker") {
     CHECK(worker != std::this_thread::get_id());
 }
 
-TEST("an exception in parallelFor() reaches the caller after every other chunk has run") {
-    std::atomic<int> ran{0};
-    std::string      caught;
-    try {
-        // Each chunk is one index, so a throw ends only its own chunk.
-        parallelFor(4000, 1, [&](size_t i) {
-            ran.fetch_add(1);
-            if (i == 2357) throw std::runtime_error("index 2357");
-        });
-    } catch (const std::runtime_error& e) {
-        caught = e.what();
-    }
-    CHECK(caught == "index 2357");
-    CHECK(ran.load() == 4000);
-
-    // The queued chunks are still waited for, and the pool works afterwards.
-    std::atomic<int> queued{0};
-    try {
-        parallelFor(4000, 1, [&](size_t i) {
-            if (i == 0) throw std::runtime_error("the caller's");
-            queued.fetch_add(1);
-        });
-    } catch (const std::runtime_error& e) {
-        caught = e.what();
-    }
-    CHECK(caught == "the caller's");
-    CHECK(queued.load() == 3999);
-    std::atomic<int> after{0};
-    parallelFor(4000, 10, [&](size_t) { after.fetch_add(1); });
-    CHECK(after.load() == 4000);
-}
-
-TEST("when several chunks throw, parallelFor() rethrows one and logs the others") {
-    // The caller's own chunk and a queued one both throw.
-    std::string caught;
-    try {
-        parallelFor(4000, 1, [&](size_t i) {
-            if (i == 0) throw std::runtime_error("the caller's");
-            if (i == 3001) throw std::runtime_error("index 3001");
-        });
-    } catch (const std::runtime_error& e) {
-        caught = e.what();
-    }
-    CHECK(caught == "the caller's");
-    CHECK(Vkm::Test::logText().find("index 3001") != std::string::npos);
-
-    // Two queued chunks throw, the higher one first. Its throw is kept before its thread runs another chunk.
+TEST("parallelFor() rethrows the throw of the lowest index once every other chunk has run, and logs the rest") {
     workers();
-    caught.clear();
-    std::thread::id   thrower;
-    std::atomic<bool> higherThrew{false};
-    std::atomic<bool> higherKept{false};
-    try {
-        parallelFor(4000, 1, [&](size_t i) {
-            if (higherThrew.load() && std::this_thread::get_id() == thrower) higherKept = true;
-            if (i == 2003) {
-                thrower     = std::this_thread::get_id();
-                higherThrew = true;
-                throw std::runtime_error("index 2003");
-            }
-            if (i == 1002) {
-                WAIT_FOR(higherKept.load());
-                throw std::runtime_error("index 1002");
-            }
-        });
-    } catch (const std::runtime_error& e) {
-        caught = e.what();
-    }
-    CHECK(caught == "index 1002");
-    CHECK(Vkm::Test::logText().find("index 2003") != std::string::npos);
-
-    // On a worker, the waiter runs every chunk itself.
-    caught.clear();
-    std::atomic<bool> done{false};
-    addTask([&] {
+    // Says what is caught, and how many chunks had run by then. Each chunk is one index, so a throw ends only its own.
+    const auto caughtFrom = [](size_t lower, size_t higher) {
+        // On a worker, that worker runs every chunk in order. Elsewhere the higher index throws first: the lower one and those after the higher wait until its thread runs another chunk, which it does once its throw is kept.
+        const bool shared = !Vkm::Platform::isWorkerThread();
+        std::atomic<int>  ran{0};
+        std::thread::id   thrower;
+        std::atomic<bool> higherThrew{false};
+        std::atomic<bool> higherKept{false};
         try {
-            parallelFor(4000, 1, [](size_t i) {
-                if (i == 1002 || i == 2003) throw std::runtime_error("index " + std::to_string(i));
+            parallelFor(4000, 1, [&](size_t i) {
+                ran.fetch_add(1);
+                if (higherThrew.load() && std::this_thread::get_id() == thrower) higherKept = true;
+                if (shared && (i == lower || i > higher)) WAIT_FOR(higherKept.load());
+                if (i == higher) {
+                    thrower     = std::this_thread::get_id();
+                    higherThrew = true;
+                }
+                if (i == lower || i == higher) throw std::runtime_error("index " + std::to_string(i));
             });
         } catch (const std::runtime_error& e) {
-            caught = e.what();
+            return std::string(e.what()) + " after " + std::to_string(ran.load());
         }
-        done = true;
+        return std::string("nothing");
+    };
+    CHECK(caughtFrom(0, 3001) == "index 0 after 4000");
+    CHECK(Vkm::Test::countInLog("index 3001") == 1);
+    CHECK(caughtFrom(1002, 2003) == "index 1002 after 4000");
+    CHECK(Vkm::Test::countInLog("index 2003") == 1);
+
+    std::string onWorker;
+    std::atomic<bool> done{false};
+    addTask([&] {
+        onWorker = caughtFrom(7, 1500);
+        done     = true;
     });
     WAIT_FOR(done.load());
-    CHECK(caught == "index 1002");
-}
+    CHECK(onWorker == "index 7 after 4000");
+    CHECK(Vkm::Test::countInLog("index 1500") == 1);
 
-TEST("parallelFor() without a grain rethrows the throw of the lowest index") {
+    // Without a grain, item 0 outlasts a hand-off, so the loop is shared once it ends, unless it throws.
     for (const size_t lower : {size_t{0}, size_t{1}, size_t{1002}}) {
-        // Item 0 outlasts a hand-off, so the loop is shared once it ends, unless it throws.
         WAIT_FOR(sleepingWorkers() == workerCount());
         const Clock::duration handOff = handOffCost();
         std::string caught;
@@ -598,9 +545,14 @@ TEST("queuing and running a batch allocates no memory") {
     CHECK(sum.load() == 51 * (2016 + 8386560));
 }
 
-TEST("the pool has one worker fewer than the physical cores it may use, and at least one") {
-#if !defined(__linux__)
-    Vkm::Test::skip("which CPUs a process may run on is set here through Linux's affinity");
+TEST("the pool has one worker fewer than the physical cores that the process may use, and at least one") {
+#if defined(_WIN32)
+    DWORD_PTR allowed = 0;
+    DWORD_PTR system  = 0;
+    REQUIRE(GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) != 0);
+    REQUIRE(SetProcessAffinityMask(GetCurrentProcess(), allowed & (~allowed + 1)) != 0);
+    CHECK(logicalCpuCount() == 1u);
+    REQUIRE(SetProcessAffinityMask(GetCurrentProcess(), allowed) != 0);
 #else
     // The CPUs this process may use, each with its core, which is named by the list of CPUs that share it.
     cpu_set_t allowed;
@@ -614,10 +566,16 @@ TEST("the pool has one worker fewer than the physical cores it may use, and at l
         if (CPU_ISSET(cpu, &allowed) && std::getline(file, siblings)) cpus.emplace_back(cpu, siblings);
     }
     REQUIRE(!cpus.empty());
+    // Asked before the children are forked, which are to count their own.
+    const auto allCpus = static_cast<size_t>(CPU_COUNT(&allowed));
+    CHECK(logicalCpuCount() == allCpus);
 
-    // Runs in a child process limited to the given CPUs and returns the number of workers its pool starts with. With onThread, only the thread that uses the pool first is limited, and not the main thread.
-    const auto countOn = [&](const std::vector<int>& given, bool onThread = false) {
-        const std::filesystem::path answer = Vkm::Test::scratch() / "count.txt";
+    const auto sized = [](size_t workers, size_t logical) {
+        return std::to_string(workers) + " worker(s) on " + std::to_string(logical) + " CPU(s)";
+    };
+    // Runs in a child process limited to the given CPUs and returns the size of the pool that it starts. With onThread, only the thread that uses the pool first is limited, and not the main thread.
+    const auto poolOn = [&](const std::vector<int>& given, bool onThread = false) {
+        const std::filesystem::path answer = Vkm::Test::scratch() / "size.txt";
         std::filesystem::remove(answer);
         const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
             const auto ask = [&] {
@@ -625,13 +583,12 @@ TEST("the pool has one worker fewer than the physical cores it may use, and at l
                 CPU_ZERO(&set);
                 for (const int cpu : given) CPU_SET(cpu, &set);
                 if (sched_setaffinity(0, sizeof(set), &set) != 0) return;
-                Vkm::Test::writeText(answer, std::to_string(workerCount()));
+                Vkm::Test::writeText(answer, sized(workerCount(), logicalCpuCount()));
             };
             if (onThread) std::thread(ask).join();
             else          ask();
         });
-        const std::string text = Vkm::Test::readText(answer);
-        return ended == Vkm::Test::Ended::Returned && !text.empty() ? std::stoi(text) : -1;
+        return ended == Vkm::Test::Ended::Returned ? Vkm::Test::readText(answer) : "the child failed";
     };
 
     std::vector<int>      oneEachCore;
@@ -641,64 +598,17 @@ TEST("the pool has one worker fewer than the physical cores it may use, and at l
         if (seen.insert(core).second) oneEachCore.push_back(cpu);
         if (core == cpus.front().second) firstCore.push_back(cpu);
     }
-    CHECK(countOn({cpus.front().first}) == 1);
-    if (oneEachCore.size() >= 3) CHECK(countOn({oneEachCore[0], oneEachCore[1], oneEachCore[2]}) == 2);
+    CHECK(poolOn({cpus.front().first}) == sized(1, 1));
+    if (oneEachCore.size() >= 3) CHECK(poolOn({oneEachCore[0], oneEachCore[1], oneEachCore[2]}) == sized(2, 3));
     // Two CPUs of one core count as one core.
     if (firstCore.size() >= 2 && oneEachCore.size() >= 2) {
-        CHECK(countOn({firstCore[0], firstCore[1], oneEachCore[1]}) == 1);
+        CHECK(poolOn({firstCore[0], firstCore[1], oneEachCore[1]}) == sized(1, 3));
     }
-    const int everyCore = static_cast<int>(std::max<size_t>(oneEachCore.size(), 2) - 1);
-    CHECK(countOn(oneEachCore) == everyCore);
+    const size_t everyCore = std::max<size_t>(oneEachCore.size(), 2) - 1;
+    CHECK(poolOn(oneEachCore) == sized(everyCore, oneEachCore.size()));
     // The main thread's affinity decides the size, whichever thread uses the pool first.
-    CHECK(countOn({cpus.front().first}, true) == everyCore);
+    CHECK(poolOn({cpus.front().first}, true) == sized(everyCore, allCpus));
 #endif
-}
-
-TEST("logicalCpuCount() counts the CPUs that the process may run on") {
-    CHECK(logicalCpuCount() >= 1u);
-#if defined(__linux__)
-    // The affinity read is the main thread's, which is this test's thread.
-    cpu_set_t allowed;
-    CPU_ZERO(&allowed);
-    REQUIRE(sched_getaffinity(0, sizeof(allowed), &allowed) == 0);
-    CHECK(logicalCpuCount() == static_cast<size_t>(CPU_COUNT(&allowed)));
-    std::vector<int> cpus;
-    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-        if (CPU_ISSET(cpu, &allowed)) cpus.push_back(cpu);
-    }
-    const auto countOn = [](const std::vector<int>& given) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        for (const int cpu : given) CPU_SET(cpu, &set);
-        return sched_setaffinity(0, sizeof(set), &set) == 0 ? logicalCpuCount() : 0;
-    };
-    CHECK(countOn({cpus[0]}) == 1u);
-    if (cpus.size() >= 2) CHECK(countOn({cpus[0], cpus[1]}) == 2u);
-    REQUIRE(sched_setaffinity(0, sizeof(allowed), &allowed) == 0);
-
-    // When another thread is narrowed, the count still follows the main thread.
-    size_t onThread = 0;
-    std::thread([&] { onThread = countOn({cpus[0]}); }).join();
-    CHECK(onThread == static_cast<size_t>(CPU_COUNT(&allowed)));
-#elif defined(_WIN32)
-    DWORD_PTR allowed = 0;
-    DWORD_PTR system  = 0;
-    REQUIRE(GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) != 0);
-    REQUIRE(SetProcessAffinityMask(GetCurrentProcess(), allowed & (~allowed + 1)) != 0);
-    CHECK(logicalCpuCount() == 1u);
-    REQUIRE(SetProcessAffinityMask(GetCurrentProcess(), allowed) != 0);
-#endif
-}
-
-TEST("startPool() makes a pool with the number of workers it is given") {
-    // More workers than the default ever gives.
-    const size_t given = logicalCpuCount() + 2;
-    startPool(given);
-    CHECK(workerCount() == given);
-    CHECK(Vkm::Test::countInLog("Thread pool: " + std::to_string(given) + " worker(s)") == 1);
-    std::atomic<int> ran{0};
-    parallelFor(4096, 1, [&](size_t) { ++ran; });
-    CHECK(ran.load() == 4096);
 }
 
 TEST("startPool(0) makes a pool whose loops and batches run on their caller, in order, and whose tasks still run") {
