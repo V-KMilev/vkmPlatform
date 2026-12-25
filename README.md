@@ -123,6 +123,7 @@ More: [threads](docs/how-it-works.md#threads).
 - **`DynamicLibrary`** loads a library and finds its symbols. It can load a copy, so that the original can be rebuilt while the program runs.
 - **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone. The claim ends with the process, even in a crash.
 - **`flushToDisk`** waits until the disk holds what was written to a file.
+- **`replaceFile`** renames a file over another in one step. On Windows it waits, for as long as you choose, while another program has one of them open.
 - **This process:** `executableDir`, `userConfigDir`, `userStateDir` and `userDocumentsDir` give the folders a program needs. `listenForStop` and `stopRequested` let it leave its loop when the system asks it to stop. `attachParentConsole` lets a Windows GUI program print to the console it was started from.
 - **Failures:** after `reportCrashes`, a crash leaves a report of what crashed, where, and its stack. `showFailure` tells the person at the screen why a program could not start.
 - **`VKM_PLATFORM_PREFER_DISCRETE_GPU()`** asks a Windows laptop with two GPUs for the discrete one. On Linux it does nothing.
@@ -176,6 +177,7 @@ Each header is under `vkm_platform/`. The library's own headers are under `vkm_p
 | `process/child_process.h`   | `ChildProcess`                                                                                                                                              |
 | `process/file_lock.h`       | `FileLock`                                                                                                                                                  |
 | `process/file_flush.h`      | `flushToDisk`                                                                                                                                               |
+| `process/file_replace.h`    | `replaceFile`                                                                                                                                               |
 | `process/this_process.h`    | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                               |
 | `process/failure.h`         | `reportCrashes`, `showFailure`                                                                                                                              |
 | `process/discrete_gpu.h`    | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`                                                                                                                        |
