@@ -125,6 +125,8 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 On Linux a library is opened with `RTLD_NOW | RTLD_LOCAL`. A missing symbol then fails at the load, and a library that is loaded again stays apart from the one before.
 
+**What a library needs may lie beside it.** On Linux the library says so itself, with `$ORIGIN` as its search path. On Windows the program decides, so `load` asks for the library's own folder, the program's and the system's. It leaves out `PATH`, because a library that is found there on one machine is missing on the next. Windows then says only that something is missing. So `load` reads the list of what each library needs, beginning with the one that did not load, and names the first that is in none of these folders.
+
 ### A file's claim
 
 A `FileLock` is a lock that the system holds, `flock` on Linux and `LockFileEx` on Windows, and not a mark in the file. That is how the claim ends with its process, even in a crash. A claim that waits blocks in that call, so the system wakes it when the holder lets go, and it looks at nothing meanwhile.

@@ -2,11 +2,14 @@
 
 #include "vkm_platform/process/dynamic_library.h"
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cstdint>
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if !defined(_WIN32)
     #include <cerrno>
@@ -108,6 +111,46 @@ size_t sweepCopies(const std::filesystem::path& built) {
     return left;
 }
 
+#if defined(_WIN32)
+std::vector<std::string> importsOf(const std::filesystem::path& library) {
+    // Mapped alone: nothing of it runs, and nothing that it needs is loaded.
+    const HMODULE file = ::LoadLibraryExW(library.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!file) return {};
+
+    // The lowest bits of such a handle say how the file is mapped, and the rest is its address.
+    const char* const image = reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(file) & ~uintptr_t{3});
+    const auto& dos    = *reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    const auto& header = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos.e_lfanew)->OptionalHeader;
+    const DWORD table = header.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+
+    std::vector<std::string> names;
+    if (header.Magic == IMAGE_NT_OPTIONAL_HDR_MAGIC && table != 0) {
+        const auto* import = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + table);
+        for (; import->Name != 0; ++import) names.emplace_back(image + import->Name);
+    }
+    ::FreeLibrary(file);
+    return names;
+}
+
+std::string missingFor(const std::filesystem::path& library) {
+    std::vector<std::filesystem::path> there = {library};
+    for (size_t i = 0; i < there.size(); ++i) {
+        for (const std::string& name : importsOf(there[i])) {
+            const std::filesystem::path beside = library.parent_path() / name;
+            std::error_code ec;
+            if (std::filesystem::exists(beside, ec)) {
+                if (std::find(there.begin(), there.end(), beside) == there.end()) there.push_back(beside);
+                continue;
+            }
+            const HMODULE found = ::LoadLibraryExA(name.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (!found) return name;
+            ::FreeLibrary(found);
+        }
+    }
+    return {};
+}
+#endif
+
 } // namespace
 
 DynamicLibrary::~DynamicLibrary() {
@@ -117,9 +160,15 @@ DynamicLibrary::~DynamicLibrary() {
 bool DynamicLibrary::load(const std::filesystem::path& path) {
     unload();
 #if defined(_WIN32)
-    m_handle = ::LoadLibraryW(path.c_str());
+    // Windows looks beside the library for what it needs only when it gets a whole path, with backslashes.
+    std::error_code unresolved;
+    const std::filesystem::path whole = std::filesystem::absolute(path, unresolved).make_preferred();
+    m_handle = ::LoadLibraryExW(whole.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!m_handle) {
-        LOG_ERROR("LoadLibrary failed for '%s' (error %lu)", path.string().c_str(), ::GetLastError());
+        const DWORD error = ::GetLastError();
+        const std::string missing = error == ERROR_MOD_NOT_FOUND ? missingFor(whole) : std::string();
+        const std::string why = missing.empty() ? missing : ": it needs '" + missing + "', which is not there";
+        LOG_ERROR("LoadLibrary failed for '%s' (error %lu)%s", path.string().c_str(), error, why.c_str());
         return false;
     }
 #else

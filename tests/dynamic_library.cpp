@@ -106,6 +106,22 @@ TEST("a library loaded as a copy leaves its original free to be rewritten") {
     }
 }
 
+TEST("what a library needs is found beside it, and is named when it is missing") {
+    const fs::path built = Vkm::Platform::executableDir() / "needing";
+    const fs::path bin   = scratch() / "bin";
+    fs::create_directories(bin);
+    for (const char* name : {VKM_TEST_NEEDED, VKM_TEST_NEEDING}) fs::copy_file(built / name, bin / name);
+
+    DynamicLibrary library;
+    REQUIRE(library.loadCopy(bin / VKM_TEST_NEEDING));
+    CHECK(answerOf(library) == 42);
+    library.unload();
+
+    fs::remove(bin / VKM_TEST_NEEDED);
+    CHECK(!library.loadCopy(bin / VKM_TEST_NEEDING));
+    CHECK(Vkm::Test::logText().find(VKM_TEST_NEEDED) != std::string::npos);
+}
+
 TEST("a copy finds a free name, however many copies an ended process left") {
     // These are the names loadCopy() tries in turn, from the first.
     constexpr size_t LEFT = 40;
