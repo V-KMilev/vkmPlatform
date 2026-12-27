@@ -147,6 +147,10 @@ A rename puts a new file in an old one's place in one step, and on Linux nobody 
 - **It replaces a file that is open,** if everyone who has it open lets it be deleted. The plain rename cannot do that, but a rename by the rules of POSIX can (`FILE_RENAME_FLAG_POSIX_SEMANTICS`), on a file system that knows it. `flushToDisk` opens a file so, and is therefore not in the way of the next write there.
 - **It looks again** for the rest, as Windows tells nobody when a file is closed.
 
+### A file's removal
+
+On Linux a deleted file loses its name at once, and whoever has it open goes on reading it. On Windows the name can stay until the last of them has closed the file, and nothing new can get that name before. `flushToDisk` has a file open for a moment, so a file that was just saved could still be seen after its deletion. `removeFile` deletes it by the rules of POSIX (`FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`), which frees the name at once. A file system that does not know them deletes the file in the old way.
+
 ### This process
 
 `executableDir` asks the system (`/proc/self/exe`, `GetModuleFileNameW`).
