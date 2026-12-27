@@ -75,13 +75,14 @@ vkm_test_includes("vkm_platform: every file includes only headers that it is all
         "vkm_log/.*"
         "GLFW/glfw3(native)?.h in glfw_api.h"
         "windows.h in windows_api.h"
+        "winsock2.h|ws2tcpip.h in winsock_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
         "dbghelp.h in failure.cpp"
         "linux/close_range.h in child_process.cpp"
         "linux/futex.h in thread_pool.cpp"
         "pthread.h in thread_local_objects.cpp"
-        "dlfcn.h|execinfo.h|fcntl.h|link.h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "dlfcn.h|execinfo.h|fcntl.h|link.h|netinet/[a-z]+[.]h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
         "tracy/Tracy.hpp in profile.h"
 )
 set(_doors "vkm_platform: no public header but glfw_api.h leads to GLFW's or Windows' headers")

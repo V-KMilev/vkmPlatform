@@ -131,6 +131,16 @@ On Linux a library is opened with `RTLD_NOW | RTLD_LOCAL`. A missing symbol then
 
 **What a library needs may lie beside it.** On Linux the library says so itself, with `$ORIGIN` as its search path. On Windows the program decides, so `load` asks for the library's own folder, the program's and the system's. It leaves out `PATH`, because a library that is found there on one machine is missing on the next. Windows then says only that something is missing. So `load` reads the list of what each library needs, beginning with the one that did not load, and names the first that is in none of these folders.
 
+### A connection on this computer
+
+A `LocalListener` is a socket on 127.0.0.1, on a port that the system chooses. Windows and Linux both have it, and a program in any language can call it. Nothing from outside the computer reaches it.
+
+**Every program on this computer does reach it,** whichever user runs it, and so does a page that is open in a browser. That is why a caller must say a word, as its first line. A listener's owner makes the word up anew each time, and puts it with the port in a file that only its user can read. A browser's first line is that of a web request, so it is hung up on.
+
+**A caller that says nothing is hung up on after five seconds.** Up to four such callers are held at once and the next ones wait in the system's queue, so nobody can use up the files that this process may have open.
+
+**Nothing waits.** `send` hands the system what it takes, and `receive` goes on with the rest each time it is called. A line that comes in has a limit, given by the caller, because a sender that never ends its line would otherwise fill the memory.
+
 ### A file's claim
 
 A `FileLock` is a lock that the system holds, `flock` on Linux and `LockFileEx` on Windows, and not a mark in the file. That is how the claim ends with its process, even in a crash. A claim that waits blocks in that call, so the system wakes it when the holder lets go, and it looks at nothing meanwhile.

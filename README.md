@@ -122,6 +122,7 @@ More: [threads](docs/how-it-works.md#threads).
 - **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started.
 - **`DynamicLibrary`** loads a library and finds its symbols. It can load a copy, so that the original can be rebuilt while the program runs.
 - **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone, and `heldElsewhere()` tells a claim that was refused from one that failed. The claim ends with the process, even in a crash.
+- **`LocalConnection`** carries lines of text between two programs on this computer, both ways, and neither sending nor receiving waits. A `LocalListener` waits for programs to call. It takes only those that say its word, and no other computer reaches it.
 - **`flushToDisk`** waits until the disk holds what was written to a file.
 - **`replaceFile`** renames a file over another in one step. On Windows it waits, for as long as you choose, while another program has one of them open.
 - **`removeFile`** deletes a file, and frees its name at once, even while the file is being flushed.
@@ -166,25 +167,26 @@ Asserts follow vkmLog's switch, `VKM_LOG_ASSERTS`, or the build type when that i
 
 Each header is under `vkm_platform/`. The library's own headers are under `vkm_platform/detail/`, and no program includes them.
 
-| Header                      | What                                                                                                                                                        |
-|-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `window/window.h`           | `Window`, `WindowMode`, `CursorMode`                                                                                                                        |
-| `window/window_surface.h`   | `WindowSurface`                                                                                                                                             |
-| `input/key.h`               | `Key`, `MouseButton`, their names, and the list that each is made from                                                                                      |
-| `input/input_state.h`       | `InputState`                                                                                                                                                |
-| `time/frame_pacer.h`        | `FramePacer`                                                                                                                                                |
-| `threading/thread_pool.h`   | `parallelFor`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
-| `process/dynamic_library.h` | `DynamicLibrary`                                                                                                                                            |
-| `process/child_process.h`   | `ChildProcess`                                                                                                                                              |
-| `process/file_lock.h`       | `FileLock`                                                                                                                                                  |
-| `process/file_flush.h`      | `flushToDisk`                                                                                                                                               |
-| `process/file_replace.h`    | `replaceFile`                                                                                                                                               |
-| `process/file_remove.h`     | `removeFile`                                                                                                                                                |
-| `process/this_process.h`    | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                               |
-| `process/failure.h`         | `reportCrashes`, `showFailure`                                                                                                                              |
-| `process/discrete_gpu.h`    | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`                                                                                                                        |
-| `glfw_api.h`                | GLFW's headers, for code that links `glfw` itself                                                                                                           |
-| `windows_api.h`             | The Windows headers, for the library's sources and `glfw_api.h`                                                                                             |
+| Header                       | What                                                                                                                                                        |
+|------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `window/window.h`            | `Window`, `WindowMode`, `CursorMode`                                                                                                                        |
+| `window/window_surface.h`    | `WindowSurface`                                                                                                                                             |
+| `input/key.h`                | `Key`, `MouseButton`, their names, and the list that each is made from                                                                                      |
+| `input/input_state.h`        | `InputState`                                                                                                                                                |
+| `time/frame_pacer.h`         | `FramePacer`                                                                                                                                                |
+| `threading/thread_pool.h`    | `parallelFor`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
+| `process/dynamic_library.h`  | `DynamicLibrary`                                                                                                                                            |
+| `process/child_process.h`    | `ChildProcess`                                                                                                                                              |
+| `process/file_lock.h`        | `FileLock`                                                                                                                                                  |
+| `process/local_connection.h` | `LocalConnection`, `LocalListener`                                                                                                                          |
+| `process/file_flush.h`       | `flushToDisk`                                                                                                                                               |
+| `process/file_replace.h`     | `replaceFile`                                                                                                                                               |
+| `process/file_remove.h`      | `removeFile`                                                                                                                                                |
+| `process/this_process.h`     | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                               |
+| `process/failure.h`          | `reportCrashes`, `showFailure`                                                                                                                              |
+| `process/discrete_gpu.h`     | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`                                                                                                                        |
+| `glfw_api.h`                 | GLFW's headers, for code that links `glfw` itself                                                                                                           |
+| `windows_api.h`              | The Windows headers, for the library's sources and `glfw_api.h`                                                                                             |
 
 ## Tests
 

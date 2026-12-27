@@ -1,6 +1,6 @@
 #pragma once
 
-// The only way to the Windows headers. A source that needs more of them, such as shlobj.h, includes them after this one.
+// The only way to the Windows headers, but for Winsock (detail/winsock_api.h). A source that needs more of them, such as shlobj.h, includes them after this one.
 //
 // - NOGDI keeps out GDI's macros, which take names that constants use, such as ERROR.
 // - NOMINMAX may already be defined: MinGW's libstdc++ defines it.
