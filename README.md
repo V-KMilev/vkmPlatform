@@ -119,7 +119,7 @@ More: [threads](docs/how-it-works.md#threads).
 
 ### Processes and files
 
-- **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started.
+- **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started. One that is started with `converse` can also be written to, and its answers read while it runs.
 - **`DynamicLibrary`** loads a library and finds its symbols. It can load a copy, so that the original can be rebuilt while the program runs.
 - **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone, and `heldElsewhere()` tells a claim that was refused from one that failed. The claim ends with the process, even in a crash.
 - **`LocalConnection`** carries lines of text between two programs on this computer, both ways, and neither sending nor receiving waits. A `LocalListener` waits for programs to call. It takes only those that say its word, and no other computer reaches it.

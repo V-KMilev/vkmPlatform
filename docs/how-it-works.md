@@ -100,6 +100,8 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 **Its output is two pipes.** Both are read on one thread of the object's own, so a program that fills one pipe never waits for a reader of the other. Standard error is what the program says while it runs, and a caller polls it with `takeOutput()` from its frame. Standard output is a tool's answer, and `answer()` gives it whole once the program has exited. Its input is empty. This process's own input could be a terminal, which stops a reader of another group, or a pipe that never ends.
 
+**A program can be talked with.** `converse()` gives it an input that `write()` fills, and `takeAnswer()` gives what it answered so far. A write goes straight to the system, which holds some 64 KB, so it returns at once while the program reads. For a program that has stopped reading it waits no longer than the grace, and then ends the input, because half a message is left in it. On Linux the input is a socket and not a pipe, because a write to a pipe whose reader has gone raises SIGPIPE.
+
 **It inherits only its three standard handles.** Another inheritable handle of this process would stay open in the program for as long as it runs. That could be the pipe of another `ChildProcess` that is just starting, whose reader would then never see its end. It could be a socket opened without close-on-exec, whose port a server could then not bind again.
 
 **Its name is a path,** even when it is a bare name, and it starts at this process's working folder. A search would find a program that someone planted ahead of the one meant.

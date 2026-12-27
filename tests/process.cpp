@@ -275,7 +275,7 @@ TEST("a program counts as exited even while something it started still writes to
 TEST("a program that writes a lot and exits at once is read to its last line") {
     ChildProcess child;
     REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"much"}));
-    const std::string said = withoutReturns(runToExit(child));
+    const std::string said  = withoutReturns(runToExit(child));
     const std::string whole = std::string(1 << 20, 'x') + "last\n";
     CHECK(child.exitCode() == 0);
     CHECK(said == whole);
@@ -465,6 +465,41 @@ TEST("a child program's input is empty, never this process's") {
     runToExit(child);
     CHECK(withoutReturns(child.answer()) == "ended\n");
     CHECK(!child.running());
+}
+
+TEST("a program that is talked with answers while it runs, however much it is told at once") {
+    ChildProcess child(LONG_GRACE);
+    CHECK(!child.write("nobody\n"));
+    REQUIRE(child.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"echo"}));
+    std::string answered;
+    const auto answers = [&](const std::string& line) {
+        answered += child.takeAnswer();
+        return withoutReturns(answered) == "heard " + line + "\n";
+    };
+    // The longest is more than the system holds for a program that does not read.
+    for (const size_t length : {5u, 1u << 20}) {
+        const std::string line(length, 'x');
+        answered.clear();
+        REQUIRE(child.write(line + "\n"));
+        WAIT_FOR(answers(line));
+        CHECK(child.running());
+    }
+}
+
+TEST("a write to a program that does not read fails at the grace, and one to a program that has exited at once") {
+    ChildProcess deaf(std::chrono::milliseconds(100));
+    REQUIRE(deaf.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"deaf"}));
+    CHECK(!deaf.write(std::string(1 << 20, 'x')));
+    // The program holds a part of that, so nothing may follow it.
+    CHECK(!deaf.write("x"));
+    CHECK(deaf.running());
+
+    ChildProcess gone(LONG_GRACE);
+    REQUIRE(gone.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"input"}));
+    REQUIRE(gone.write("a line"));
+    runToExit(gone);
+    CHECK(withoutReturns(gone.answer()) == "read\n");
+    CHECK(!gone.write(std::string(1 << 20, 'x')));
 }
 
 TEST("a batch file gets each argument whole, or does not start") {

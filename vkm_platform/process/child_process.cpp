@@ -21,6 +21,7 @@
     #include <sys/ioctl.h>
     #include <sys/prctl.h>
     #include <sys/resource.h>
+    #include <sys/socket.h>
     #include <sys/syscall.h>
     #include <sys/wait.h>
     #include <unistd.h>
@@ -49,9 +50,9 @@ constexpr size_t READ_BYTES = 64 * 1024;  ///< The most one read takes. It is wh
 
 #if defined(_WIN32)
 struct Reading {
-    HANDLE     pipe    = nullptr;   ///< Null once the pipe has ended.
-    OVERLAPPED wait    = {};        ///< Its event is set once the read under way has finished.
-    bool       begun   = false;     ///< Whether a read is under way, which then owns wait and bytes.
+    HANDLE     pipe  = nullptr;    ///< Null once the pipe has ended.
+    OVERLAPPED wait  = {};         ///< Its event is set once the read under way has finished.
+    bool       begun = false;      ///< Whether a read is under way, which then owns wait and bytes.
     char       bytes[READ_BYTES];
 };
 #endif
@@ -65,6 +66,7 @@ struct Detail::Program {
     HANDLE                     job     = nullptr;  ///< Holds the program and everything it starts.
     HANDLE                     told    = nullptr;  ///< The completion port where the job says that the last process in it has ended.
     std::array<Reading, PIPES> pipes;              ///< Indexed by Pipe.
+    HANDLE                     input   = nullptr;  ///< The end this process writes; null when the input is empty or has ended.
 };
 
 #else
@@ -75,6 +77,7 @@ struct Detail::Program {
     pid_t                  pid    = 0;         ///< Also the id of its group, for as long as it is not reaped.
     int                    exited = -1;        ///< A pidfd, which can be read once the program has exited.
     std::array<int, PIPES> pipes  = {-1, -1};  ///< The ends this process reads, indexed by Pipe; -1 once a pipe has ended.
+    int                    input  = -1;        ///< The end this process writes; -1 when the input is empty or has ended.
     bool                   reaped = false;     ///< The reader never reaps it, because a reaped program's id may no longer name its group.
 };
 
@@ -88,14 +91,17 @@ using Keep = std::function<void(Pipe pipe, std::string_view bytes)>;
 
 using Clock = std::chrono::steady_clock;
 
-// Each platform defines these calls below. spawn() returns why the program did not start, or nothing once it has. ask() returns whether it asked anything to stop. endsWithin() returns whether all that was asked has ended. readNext() sleeps until a pipe holds something or the program has exited, and returns false once it has.
+// Each platform defines these calls below. spawn() returns why the program did not start, or nothing once it has. ask() returns whether it asked anything to stop. endsWithin() returns whether all that was asked has ended. readNext() sleeps until a pipe holds something or the program has exited, and returns false once it has. writeAll() returns whether all was written in time. endInput() may be called when there is none.
 
 std::string spawn(
     Program& started,
     const std::filesystem::path& program,
     const std::vector<std::string>& args,
-    const std::filesystem::path& workingDir
+    const std::filesystem::path& workingDir,
+    bool talks
 );
+bool writeAll(Program& program, std::string_view bytes, std::chrono::milliseconds most);
+void endInput(Program& program);
 bool ask(Program& program);
 bool endsWithin(Program& program, std::chrono::milliseconds grace);
 void end(Program& program);
@@ -126,6 +132,23 @@ bool ChildProcess::start(
     const std::vector<std::string>& args,
     const std::filesystem::path& workingDir
 ) {
+    return begin(program, args, workingDir, false);
+}
+
+bool ChildProcess::converse(
+    const std::filesystem::path& program,
+    const std::vector<std::string>& args,
+    const std::filesystem::path& workingDir
+) {
+    return begin(program, args, workingDir, true);
+}
+
+bool ChildProcess::begin(
+    const std::filesystem::path& program,
+    const std::vector<std::string>& args,
+    const std::filesystem::path& workingDir,
+    bool talks
+) {
     // After stop() no reader runs, so the shared members need no lock until the next one is made.
     stop();
     m_output.clear();
@@ -143,7 +166,7 @@ bool ChildProcess::start(
     auto started    = std::make_unique<Program>();
     std::string why = cut
         ? "the program, its folder or an argument holds a NUL, which would cut it short"
-        : spawn(*started, found, args, workingDir);
+        : spawn(*started, found, args, workingDir, talks);
     if (why.empty()) {
         m_program = std::move(started);
         m_running = true;
@@ -164,10 +187,18 @@ bool ChildProcess::start(
     return false;
 }
 
+bool ChildProcess::write(std::string_view bytes) {
+    if (!m_program) return false;
+    if (writeAll(*m_program, bytes, m_grace)) return true;
+    endInput(*m_program);
+    return false;
+}
+
 void ChildProcess::stop() {
     if (!m_program) return;
     Program& program  = *m_program;
     const bool ending = running();
+    endInput(program);
 
     // The group is asked even when the program has exited, because what it started may still run.
     if (!ask(program) || !endsWithin(program, m_grace)) end(program);
@@ -188,6 +219,13 @@ std::string ChildProcess::takeOutput() {
 std::string ChildProcess::answer() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_running ? std::string() : m_answer;
+}
+
+std::string ChildProcess::takeAnswer() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string out;
+    out.swap(m_answer);
+    return out;
 }
 
 bool ChildProcess::running() const {
@@ -248,8 +286,8 @@ std::wstring commandLine(
     // cmd.exe runs a batch file. It reads the line again, so every word is quoted, and a word that holds a character it acts on even inside quotes is refused. /s makes it strip the outer quotes and run the rest as written, and /v:off keeps a ! as written. Windows drops the dots and spaces at the end of a name and then looks at its last four characters, so "x.bat." and ".bat" are batch files too.
     std::wstring name = program.filename().wstring();
     while (!name.empty() && (name.back() == L'.' || name.back() == L' ')) name.pop_back();
-    const wchar_t* last  = name.c_str() + (name.size() < 4 ? 0 : name.size() - 4);
-    const bool     batch = _wcsicmp(last, L".cmd") == 0 || _wcsicmp(last, L".bat") == 0;
+    const wchar_t* last = name.c_str() + (name.size() < 4 ? 0 : name.size() - 4);
+    const bool batch = _wcsicmp(last, L".cmd") == 0 || _wcsicmp(last, L".bat") == 0;
     std::vector<std::wstring> words = {program.wstring()};
     for (const std::string& arg : args) words.push_back(std::filesystem::path(arg).wstring());
 
@@ -266,11 +304,11 @@ std::wstring commandLine(
 
     // Without ComSpec, name the system's own cmd.exe by its full path: a bare name would be looked for in the program's and the working folder first.
     std::wstring shell(GetEnvironmentVariableW(L"ComSpec", nullptr, 0), L'\0');
-    const DWORD  length = GetEnvironmentVariableW(L"ComSpec", shell.data(), static_cast<DWORD>(shell.size()));
+    const DWORD length = GetEnvironmentVariableW(L"ComSpec", shell.data(), static_cast<DWORD>(shell.size()));
     shell.resize(length < shell.size() ? length : 0);
     if (shell.empty()) {
         std::wstring system(GetSystemDirectoryW(nullptr, 0), L'\0');
-        const DWORD  folder = GetSystemDirectoryW(system.data(), static_cast<DWORD>(system.size()));
+        const DWORD folder = GetSystemDirectoryW(system.data(), static_cast<DWORD>(system.size()));
         system.resize(folder < system.size() ? folder : 0);
         shell = system + L"\\cmd.exe";
     }
@@ -301,38 +339,43 @@ void closeHandle(HANDLE& handle) {
     handle = nullptr;
 }
 
-bool makePipe(Reading& reading, HANDLE& writeEnd) {
+// With PIPE_ACCESS_INBOUND this process reads from @p ours, and with PIPE_ACCESS_OUTBOUND it writes to it.
+bool makePipe(DWORD access, HANDLE& ours, HANDLE& theirs) {
     // Nothing can wait on an anonymous pipe, so this one has a name. The counter's address tells it from the names of another copy of this library in the process.
     static std::atomic<unsigned> s_made{0};
     const std::wstring name = L"\\\\.\\pipe\\vkm-child-" + std::to_wstring(GetCurrentProcessId())
         + L"-" + std::to_wstring(reinterpret_cast<uintptr_t>(&s_made)) + L"-" + std::to_wstring(++s_made);
     const HANDLE pipe = CreateNamedPipeW(
         name.c_str(),
-        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
         1,
-        0,
+        static_cast<DWORD>(READ_BYTES),
         static_cast<DWORD>(READ_BYTES),
         0,
         nullptr
     );
     if (pipe == INVALID_HANDLE_VALUE) return false;
-    reading.pipe        = pipe;
-    reading.wait.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!reading.wait.hEvent) return false;
+    ours = pipe;
 
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    const HANDLE end = CreateFileW(name.c_str(), GENERIC_WRITE, 0, &inherit, OPEN_EXISTING, 0, nullptr);
+    const DWORD does = access == PIPE_ACCESS_INBOUND ? GENERIC_WRITE : GENERIC_READ;
+    const HANDLE end = CreateFileW(name.c_str(), does, 0, &inherit, OPEN_EXISTING, 0, nullptr);
     if (end == INVALID_HANDLE_VALUE) return false;
-    writeEnd = end;
+    theirs = end;
     return true;
+}
+
+bool makeReading(Reading& reading, HANDLE& writeEnd) {
+    reading.wait.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return reading.wait.hEvent && makePipe(PIPE_ACCESS_INBOUND, reading.pipe, writeEnd);
 }
 
 bool makeJob(Program& started) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    started.job  = CreateJobObjectW(nullptr, nullptr);
-    started.told = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
+    started.job                             = CreateJobObjectW(nullptr, nullptr);
+    started.told                            = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
     if (!started.job || !started.told) return false;
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT tell{started.job, started.told};
     return SetInformationJobObject(started.job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
@@ -343,7 +386,8 @@ std::string spawn(
     Program& started,
     const std::filesystem::path& program,
     const std::vector<std::string>& args,
-    const std::filesystem::path& workingDir
+    const std::filesystem::path& workingDir,
+    bool talks
 ) {
     std::string why;
     std::wstring line = commandLine(program, args, why);
@@ -352,26 +396,35 @@ std::string spawn(
 
     std::array<HANDLE, PIPES> writeEnds = {};
     for (size_t which = 0; which < PIPES; ++which) {
-        if (makePipe(started.pipes[which], writeEnds[which])) continue;
+        if (makeReading(started.pipes[which], writeEnds[which])) continue;
         const std::string error = lastError();
         for (HANDLE& writeEnd : writeEnds) closeHandle(writeEnd);
         release(started);
         return "no pipe to read it by: " + error;
     }
-    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    HANDLE nothing = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ, &inherit, OPEN_EXISTING, 0, nullptr);
+    HANDLE given = nullptr;
+    if (!talks) {
+        SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        const HANDLE nothing = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ, &inherit, OPEN_EXISTING, 0, nullptr);
+        if (nothing != INVALID_HANDLE_VALUE) given = nothing;
+    } else if (!makePipe(PIPE_ACCESS_OUTBOUND, started.input, given)) {
+        const std::string error = lastError();
+        for (HANDLE& writeEnd : writeEnds) closeHandle(writeEnd);
+        release(started);
+        return "no pipe to write to it by: " + error;
+    }
 
     STARTUPINFOEXW startup{};
 
     startup.StartupInfo.cb         = sizeof(startup);
     startup.StartupInfo.dwFlags    = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput  = nothing;
+    startup.StartupInfo.hStdInput  = given;
     startup.StartupInfo.hStdOutput = writeEnds[static_cast<size_t>(Pipe::Answer)];
     startup.StartupInfo.hStdError  = writeEnds[static_cast<size_t>(Pipe::Errors)];
 
     // List the handles it may inherit, or it would also hold open every other inheritable handle of this process, such as the pipe of another ChildProcess that is starting.
-    HANDLE inherited[] = {startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError, nothing};
-    const DWORD listed = nothing == INVALID_HANDLE_VALUE ? 2 : 3;
+    HANDLE inherited[] = {startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError, given};
+    const DWORD listed = given ? 3 : 2;
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
     std::vector<char> attributes(bytes);
@@ -408,7 +461,7 @@ std::string spawn(
     const std::string error = resumed ? std::string() : lastError();
     if (made) DeleteProcThreadAttributeList(startup.lpAttributeList);
     for (HANDLE& writeEnd : writeEnds) closeHandle(writeEnd);
-    if (nothing != INVALID_HANDLE_VALUE) CloseHandle(nothing);
+    closeHandle(given);
     started.process = info.hProcess;
     if (created) CloseHandle(info.hThread);
     if (!resumed) {
@@ -416,6 +469,25 @@ std::string spawn(
         release(started);
     }
     return error;
+}
+
+bool writeAll(Program& program, std::string_view bytes, std::chrono::milliseconds most) {
+    if (!program.input) return false;
+    OVERLAPPED wait{};
+    wait.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!wait.hEvent) return false;
+    const bool begun = WriteFile(program.input, bytes.data(), static_cast<DWORD>(bytes.size()), nullptr, &wait)
+        || GetLastError() == ERROR_IO_PENDING;
+    const DWORD left = static_cast<DWORD>(std::max<std::chrono::milliseconds::rep>(most.count(), 0));
+    if (begun && WaitForSingleObject(wait.hEvent, left) != WAIT_OBJECT_0) CancelIoEx(program.input, &wait);
+    DWORD written   = 0;
+    const bool done = begun && GetOverlappedResult(program.input, &wait, &written, TRUE);
+    closeHandle(wait.hEvent);
+    return done && written == bytes.size();
+}
+
+void endInput(Program& program) {
+    closeHandle(program.input);
 }
 
 bool ask(Program& program) {
@@ -441,11 +513,11 @@ bool endsWithin(Program& program, std::chrono::milliseconds grace) {
     // The job sends one message for each process that starts or ends in it, and this one when none is left. Windows may lose a message: then the grace runs out, and end() finds nothing to end.
     const Clock::time_point asked = Clock::now();
     for (auto left = grace; left.count() > 0; left = leftOf(grace, asked)) {
-        const auto  most    = std::min<std::chrono::milliseconds::rep>(left.count(), INFINITE - 1);
-        DWORD       message = 0;
-        ULONG_PTR   job     = 0;
-        OVERLAPPED* about   = nullptr;
-        const bool  got     = GetQueuedCompletionStatus(program.told, &message, &job, &about, static_cast<DWORD>(most));
+        const auto most = std::min<std::chrono::milliseconds::rep>(left.count(), INFINITE - 1);
+        DWORD message = 0;
+        ULONG_PTR job = 0;
+        OVERLAPPED* about = nullptr;
+        const bool got = GetQueuedCompletionStatus(program.told, &message, &job, &about, static_cast<DWORD>(most));
         if (got && message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) return true;
         if (!got && GetLastError() != WAIT_TIMEOUT) return false;
     }
@@ -521,6 +593,7 @@ void release(Program& program) {
         closeHandle(reading.pipe);
         closeHandle(reading.wait.hEvent);
     }
+    endInput(program);
     closeHandle(program.process);
     closeHandle(program.job);
     closeHandle(program.told);
@@ -540,6 +613,11 @@ namespace {
     _exit(127);
 }
 
+void closeEnd(int& end) {
+    if (end >= 0) close(end);
+    end = -1;
+}
+
 int openPidfd(pid_t pid) {
     // glibc has a function for it only from 2.36 on.
     return static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
@@ -549,7 +627,8 @@ std::string spawn(
     Program& started,
     const std::filesystem::path& program,
     const std::vector<std::string>& args,
-    const std::filesystem::path& workingDir
+    const std::filesystem::path& workingDir,
+    bool talks
 ) {
     // Nothing is started where its end could not be waited for, so the kernel is first asked for a pidfd of this process.
     const int known = openPidfd(getpid());
@@ -567,6 +646,12 @@ std::string spawn(
     for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
     argv.push_back(nullptr);
 
+    // This process's end and the program's. A socket and not a pipe, because a write to a pipe whose reader has gone raises SIGPIPE.
+    std::array<int, 2> input = {-1, -1};
+    if (talks && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, input.data()) != 0) {
+        return std::string("no socket to write to it by: ") + std::strerror(errno);
+    }
+
     // The status pipe comes last. The exec that starts the program closes it; if a step fails, its errno is written there instead.
     std::array<std::array<int, 2>, PIPES + 1> made{};
     for (size_t i = 0; i < made.size(); ++i) {
@@ -576,6 +661,7 @@ std::string spawn(
                 close(made[j][0]);
                 close(made[j][1]);
             }
+            for (int& end : input) closeEnd(end);
             return std::string("no pipe to read it by: ") + std::strerror(error);
         }
     }
@@ -602,11 +688,11 @@ std::string spawn(
         // The kernel sends this SIGTERM when the thread that forked the program ends, and so also when this process dies. It reaches only the program, not its group.
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() != parent) _exit(127);
-        // This process's input may be a terminal, which stops a reader of another group, or a pipe that never ends.
-        const int nothing = open("/dev/null", O_RDONLY | O_CLOEXEC);
-        if (nothing < 0) failStart(status[1]);
-        // Copy each end above descriptor 2 first. If this process's own standard three were closed, the pipes may have those numbers, and a dup2 onto one would close an end not yet in place. The status pipe needs no copy: the four ends made before it took any free number below 3.
-        const int standard[] = {nothing, output[1], errors[1]};
+        // Not this process's input, which may be a terminal, which stops a reader of another group, or a pipe that never ends.
+        const int given = talks ? input[1] : open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (given < 0) failStart(status[1]);
+        // Copy each end above descriptor 2 first. If this process's own standard three were closed, the pipes may have those numbers, and a dup2 onto one would close an end not yet in place. The status pipe needs no copy: the ends made before it took any free number below 3.
+        const int standard[] = {given, output[1], errors[1]};
         int above[3] = {};
         for (int fd = 0; fd < 3; ++fd) above[fd] = fcntl(standard[fd], F_DUPFD_CLOEXEC, 3);
         for (int fd = 0; fd < 3; ++fd) {
@@ -624,8 +710,10 @@ std::string spawn(
         failStart(status[1]);
     }
     for (const std::array<int, 2>& pipe : made) close(pipe[1]);
+    closeEnd(input[1]);
     if (pid < 0) {
         for (const std::array<int, 2>& pipe : made) close(pipe[0]);
+        closeEnd(input[0]);
         return std::strerror(forkError);
     }
 
@@ -645,13 +733,37 @@ std::string spawn(
         }
         while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
         for (size_t which = 0; which < PIPES; ++which) close(made[which][0]);
+        closeEnd(input[0]);
         return std::strerror(error);
     }
 
     started.pid    = pid;
     started.exited = exited;
+    started.input  = input[0];
     for (size_t which = 0; which < PIPES; ++which) started.pipes[which] = made[which][0];
     return {};
+}
+
+bool writeAll(Program& program, std::string_view bytes, std::chrono::milliseconds most) {
+    if (program.input < 0) return false;
+    const Clock::time_point begun = Clock::now();
+    while (!bytes.empty()) {
+        const ssize_t took = send(program.input, bytes.data(), bytes.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (took >= 0) {
+            bytes.remove_prefix(static_cast<size_t>(took));
+            continue;
+        }
+        if (errno == EINTR) continue;
+        const std::chrono::milliseconds left = leftOf(most, begun);
+        if (errno != EAGAIN || left.count() <= 0) return false;
+        pollfd room{program.input, POLLOUT, 0};
+        poll(&room, 1, static_cast<int>(std::min<std::chrono::milliseconds::rep>(left.count(), INT_MAX)));
+    }
+    return true;
+}
+
+void endInput(Program& program) {
+    closeEnd(program.input);
 }
 
 bool ask(Program& program) {
@@ -690,8 +802,7 @@ size_t readSome(Program& program, size_t which, size_t most, const Keep& keep) {
         got = read(pipe, buffer, std::min(most, READ_BYTES));
     } while (got < 0 && errno == EINTR);
     if (got <= 0) {
-        close(pipe);
-        pipe = -1;
+        closeEnd(pipe);
         return 0;
     }
     keep(static_cast<Pipe>(which), std::string_view(buffer, static_cast<size_t>(got)));
@@ -736,9 +847,8 @@ int exitOf(Program& program) {
 
 void release(Program& program) {
     while (!program.reaped && waitpid(program.pid, nullptr, 0) < 0 && errno == EINTR) {}
-    for (const int pipe : program.pipes) {
-        if (pipe >= 0) close(pipe);
-    }
+    for (int& pipe : program.pipes) closeEnd(pipe);
+    endInput(program);
     close(program.exited);
 }
 

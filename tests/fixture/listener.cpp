@@ -19,6 +19,7 @@
 // - "hand" and a file: starts a copy of itself in mode "heed", and exits once the copy listens for a stop.
 // - "heed" and a file: writes "listening" into the file once it listens for a stop, and "asked" when it is asked.
 // - "input": answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
+// - "echo": answers each line of its input with "heard " and the line, until its input ends.
 // - "fail": tells the person running it that it stops, and exits with 3.
 // - "own": a thread makes the objects "a", "b" and one that makes "c" as it is destroyed, and then the main thread makes "m". Each answers its name as it is destroyed.
 //
@@ -39,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -281,6 +283,10 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "input") == 0) {
         const int read = std::getchar();
         std::printf("%s\n", read != EOF ? "read" : std::feof(stdin) ? "ended" : "failed");
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "echo") == 0) {
+        for (std::string line; std::getline(std::cin, line);) std::cout << "heard " << line << std::endl;
         return 0;
     }
     if (argc > 2 && std::strcmp(argv[1], "abort") == 0) {
