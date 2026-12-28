@@ -18,10 +18,11 @@ class InputState;
 /**
  * @brief How the window fills its monitor.
  *
- * Neither mode has a size to choose.
+ * No mode has a size to choose.
  */
 enum class WindowMode {
-    Fullscreen,  ///< Takes the whole monitor in the video mode it already shows, and another monitor when that one is disconnected.
+    Fullscreen,  ///< Fills the monitor without a frame, in the video mode it already shows, and is minimized when another window takes the focus. On Windows no other window lies over it. It takes another monitor when its own is disconnected.
+    Borderless,  ///< Fills the monitor as Fullscreen does, but stays there while another window has the focus, and that one can lie over it.
     Windowed,    ///< Fills the monitor's work area, maximized.
     Count
 };
@@ -133,7 +134,7 @@ class Window {
         /**
          * @brief The refresh rate in Hz of the monitor the window is on, or 0 where the monitor names none.
          *
-         * Read when the window is made, moved or changes mode.
+         * Read when the window is made, moved, changes mode or, filling its monitor, has the focus back.
          */
         int refreshRate() const { return m_refreshRate; }
 
@@ -166,9 +167,9 @@ class Window {
         /**
          * @brief Put the window in @p windowMode, on the monitor it is on, whatever mode it is in.
          *
-         * While the monitor shows no video mode this changes nothing, which is logged once.
+         * @return False while the monitor shows no video mode: nothing changes then, which is logged once.
          */
-        void place(WindowMode windowMode);
+        bool place(WindowMode windowMode);
 
         /// Set GLFW's cursor mode, and keep the pointer movement this causes out of the next poll's step.
         void applyCursor();
@@ -179,7 +180,7 @@ class Window {
         /**
          * @brief Give @p input the keys and buttons kept since the last poll or pump, then GLFW's new events.
          *
-         * A fullscreen window that has lost its monitor then takes another.
+         * A window that fills its monitor takes another once it has lost it, and fits it again as the focus comes back. A new size is logged once no event changes it any more.
          */
         void pollInto(InputState& input);
 
@@ -194,8 +195,9 @@ class Window {
         bool m_closeHeard   = false;  ///< The close button was pressed since the last poll().
         bool m_closeClicked = false;  ///< What the last poll() found in m_closeHeard.
 
-        int m_width  = 0;  ///< In framebuffer pixels.
-        int m_height = 0;
+        int                 m_width  = 0;  ///< In framebuffer pixels.
+        int                 m_height = 0;
+        std::pair<int, int> m_loggedSize;  ///< The width and height that the log last named.
 
         int        m_windowWidth = 0;      ///< In screen coordinates, kept by callback.
         double     m_cursorX     = 0.0;    ///< In screen coordinates, kept by callback.
@@ -205,6 +207,7 @@ class Window {
 
         WindowMode m_mode        = WindowMode::Fullscreen;
         bool       m_minimized   = false;  ///< Kept by callback.
+        bool       m_refocused   = false;  ///< The window got the focus since the last poll() or pump().
         bool       m_vsync       = false;
         int        m_refreshRate = 0;      ///< In Hz.
 };

@@ -3,6 +3,8 @@
 #include "vkm_platform/window/window.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -21,6 +23,9 @@
 namespace Vkm::Platform {
 
 namespace {
+
+constexpr const char* MODE_NAMES[] = {"Fullscreen", "Borderless", "Windowed"};  ///< Indexed by the WindowMode's value.
+static_assert(std::size(MODE_NAMES) == static_cast<size_t>(WindowMode::Count));
 
 bool g_open = false;  ///< The whole process shares one GLFW, so a second window's end would close the first. Main thread only.
 
@@ -78,8 +83,8 @@ GLFWmonitor* getCurrentMonitor(GLFWwindow* window) {
 }
 
 struct Placement {
-    GLFWmonitor* monitor     = nullptr;  ///< The monitor a fullscreen window takes. Null for a windowed one, which is maximized with its frame inside this rectangle.
-    int          x           = 0;        ///< In screen coordinates. A fullscreen window leaves it at 0.
+    GLFWmonitor* monitor     = nullptr;  ///< The monitor that the window fills. Null for a windowed one, which is maximized with its frame inside this rectangle.
+    int          x           = 0;        ///< In screen coordinates. A window that fills its monitor leaves it at 0.
     int          y           = 0;
     int          width       = 0;
     int          height      = 0;
@@ -91,13 +96,13 @@ std::optional<Placement> placement(GLFWmonitor* monitor, WindowMode mode) {
     if (!shown) return std::nullopt;
 
     Placement placed;
-    if (mode == WindowMode::Fullscreen) {
+    if (mode == WindowMode::Windowed) {
+        glfwGetMonitorWorkarea(monitor, &placed.x, &placed.y, &placed.width, &placed.height);
+    } else {
         placed.monitor     = monitor;
         placed.width       = shown->width;
         placed.height      = shown->height;
         placed.refreshRate = shown->refreshRate;
-    } else {
-        glfwGetMonitorWorkarea(monitor, &placed.x, &placed.y, &placed.width, &placed.height);
     }
     return placed;
 }
@@ -116,6 +121,20 @@ void maximizeWithin(GLFWwindow* window, const Placement& area) {
     const int contentHeight = area.height - top - bottom;
     glfwSetWindowMonitor(window, nullptr, contentX, contentY, contentWidth, contentHeight, 0);
     glfwMaximizeWindow(window);
+}
+
+// Fullscreen and Borderless differ only in this. On Windows GLFW lays a window over all others when it takes a monitor, but not when it changes mode on the same one. GLFW_FLOATING, its own switch for that, leaves out a window that has a monitor.
+void setAmongOthers(GLFWwindow* window, WindowMode mode) {
+    const bool stays = mode == WindowMode::Borderless;
+    glfwSetWindowAttrib(window, GLFW_AUTO_ICONIFY, stays ? GLFW_FALSE : GLFW_TRUE);
+#if defined(_WIN32)
+    if (glfwGetPlatform() != GLFW_PLATFORM_WIN32) return;
+    const HWND after = stays ? HWND_NOTOPMOST : HWND_TOPMOST;
+    const BOOL set   = SetWindowPos(glfwGetWin32Window(window), after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (!set && firstRefusal("cover")) {
+        LOG_WARNING("Windows refused to change whether other windows can lie over this one (error %lu)", GetLastError());
+    }
+#endif
 }
 
 } // namespace
@@ -155,7 +174,7 @@ Window::Window(
         throw;
     }
     g_open = true;
-    LOG_INFO("Opened the window '%s' (%dx%d, refresh %dHz)", title.c_str(), m_width, m_height, m_refreshRate);
+    LOG_INFO("Opened the window '%s' (refresh %dHz)", title.c_str(), m_refreshRate);
 }
 
 Window::~Window() {
@@ -173,7 +192,7 @@ void Window::open(const std::string& title, std::unique_ptr<WindowSurface> surfa
     const std::optional<Placement> placed = placement(glfwGetPrimaryMonitor(), m_mode);
     if (!placed) throw std::runtime_error("Failed to create window: the primary monitor shows no video mode");
 
-    // Hidden, so it shows nowhere before it is placed. A fullscreen one keeps the monitor's refresh rate. GLFW keeps a hint for every later window, so both are put back.
+    // Hidden, so it shows nowhere before it is placed. One that fills its monitor keeps the refresh rate. GLFW keeps a hint for every later window, so both are put back.
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_REFRESH_RATE, placed->refreshRate);
     m_handle = glfwCreateWindow(placed->width, placed->height, title.c_str(), placed->monitor, nullptr);
@@ -206,6 +225,9 @@ void Window::open(const std::string& title, std::unique_ptr<WindowSurface> surfa
     m_minimized = glfwGetWindowAttrib(m_handle, GLFW_ICONIFIED) != 0;
     glfwSetWindowIconifyCallback(m_handle, [](GLFWwindow* w, int minimized) {
         owner(w).m_minimized = minimized != 0;
+    });
+    glfwSetWindowFocusCallback(m_handle, [](GLFWwindow* w, int focused) {
+        if (focused) owner(w).m_refocused = true;
     });
 
     glfwSetWindowCloseCallback(m_handle, [](GLFWwindow* w) { owner(w).m_closeHeard = true; });
@@ -258,8 +280,10 @@ void Window::open(const std::string& title, std::unique_ptr<WindowSurface> surfa
     // A moved window may be on another monitor.
     glfwSetWindowPosCallback(m_handle, [](GLFWwindow* w, int, int) { owner(w).readMonitor(); });
 
-    // GLFW shows a fullscreen window as it makes it. A windowed one is placed first and then shown.
-    if (!placed->monitor) {
+    // GLFW shows a window that fills its monitor as it makes it. A windowed one is placed first and then shown.
+    if (placed->monitor) {
+        setAmongOthers(m_handle, m_mode);
+    } else {
         maximizeWithin(m_handle, *placed);
         glfwShowWindow(m_handle);
     }
@@ -294,13 +318,22 @@ void Window::pollInto(InputState& input) {
     m_keysBetween.clear();
     m_buttonsBetween.clear();
 
+    const std::pair<int, int> before(m_width, m_height);
     m_input = &input;
     glfwPollEvents();
     m_input = nullptr;
 
-    // GLFW takes a fullscreen window off a monitor that is disconnected and leaves it framed. A minimized one waits until it is restored, because taking a monitor would show it.
-    const bool lost = m_mode == WindowMode::Fullscreen && glfwGetWindowMonitor(m_handle) == nullptr;
-    if (lost && !m_minimized) place(WindowMode::Fullscreen);
+    // GLFW takes a window off a monitor that is disconnected and leaves it framed. On Windows it also leaves one as it is when the desktop changes its resolution behind it. A minimized one waits until it is restored, because taking a monitor would show it.
+    const bool lost      = glfwGetWindowMonitor(m_handle) == nullptr;
+    const bool refocused = std::exchange(m_refocused, false);
+    if (m_mode != WindowMode::Windowed && (lost || refocused) && !m_minimized) place(m_mode);
+
+    // A window that is dragged larger has another size in every poll, and the first one is read before the desktop has placed the window.
+    const std::pair<int, int> size(m_width, m_height);
+    if (size == before && size != m_loggedSize && !m_minimized) {
+        m_loggedSize = size;
+        LOG_INFO("Size -> %dx%d", m_width, m_height);
+    }
 }
 
 void Window::present() {
@@ -326,17 +359,17 @@ void Window::setTitle(const std::string& title) {
 
 void Window::setMode(WindowMode windowMode) {
     if (!VKM_GUARD(windowMode != WindowMode::Count, "WindowMode::Count names no mode")) return;
-    if (windowMode == m_mode) return;
-    place(windowMode);
+    if (windowMode == m_mode || !place(windowMode)) return;
+    LOG_INFO("Mode -> %s (refresh %dHz)", MODE_NAMES[static_cast<size_t>(windowMode)], m_refreshRate);
 }
 
-void Window::place(WindowMode windowMode) {
+bool Window::place(WindowMode windowMode) {
     const std::optional<Placement> placed = placement(getCurrentMonitor(m_handle), windowMode);
     if (!placed) {
         if (firstRefusal("place")) {
             LOG_ERROR("Failed to get the video mode of the window's monitor; the window stays as it is");
         }
-        return;
+        return false;
     }
 
     if (placed->monitor) {
@@ -349,15 +382,14 @@ void Window::place(WindowMode windowMode) {
             placed->height,
             placed->refreshRate
         );
+        setAmongOthers(m_handle, windowMode);
     } else {
         maximizeWithin(m_handle, *placed);
     }
 
     m_mode = windowMode;
     readMonitor();
-
-    const char* named = windowMode == WindowMode::Fullscreen ? "Fullscreen" : "Windowed";
-    LOG_INFO("Mode -> %s (%dx%d @ %dHz)", named, placed->width, placed->height, m_refreshRate);
+    return true;
 }
 
 void Window::setVSync(bool enabled) {

@@ -73,7 +73,7 @@ vkm_discover_tests(vkm_platform_tests vkm_platform)
 vkm_test_includes("vkm_platform: every file includes only headers that it is allowed to" ${PROJECT_NAME}
     ALLOW
         "vkm_log/.*"
-        "GLFW/glfw3.h in glfw_api.h"
+        "GLFW/glfw3(native)?.h in glfw_api.h"
         "windows.h in windows_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
