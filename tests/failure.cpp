@@ -477,9 +477,11 @@ TEST("a line logged before a crash is in the log after it") {
 #else
     const pid_t child = forkChild();
     if (child == 0) {
-        // A fork does not copy the log's writer thread, and the log writes to a console that is read only once the crash waits for it, so the line reaches the file only if it does. The console's pipe is one page, and the lines below overfill it.
+        // A fork does not copy the log's writer thread, and the log writes to a console that is read only once the crash waits for it, so the line reaches the file only if it does. The first line overfills the console's pipe.
         int console[2];
-        if (pipe(console) != 0 || fcntl(console[1], F_SETPIPE_SZ, 1) < 0 || dup2(console[1], STDERR_FILENO) < 0) _exit(5);
+        if (pipe(console) != 0) _exit(5);
+        const int room = fcntl(console[1], F_SETPIPE_SZ, 1);
+        if (room < 0 || dup2(console[1], STDERR_FILENO) < 0) _exit(5);
         std::thread([drained = console[0]] {
             WAIT_FOR(mainSleepsIn(SIGABRT));
             char bytes[4096];
@@ -488,8 +490,7 @@ TEST("a line logged before a crash is in the log after it") {
         Vkm::Log::close();
         if (!Vkm::Log::open(scratch() / "late.log", "VKM-TESTS", Vkm::Log::Level::Info)) _exit(4);
         Vkm::Platform::reportCrashes(scratch() / "reports", "a child of the suite");
-        const std::string padding(100, '.');
-        for (size_t line = 0; line < Vkm::Log::QUEUE_BYTES / 2 / 100; ++line) LOG_INFO("%s", padding.c_str());
+        LOG_INFO("%s", std::string(static_cast<size_t>(room), '.').c_str());
         LOG_INFO("The last line before the crash");
         std::abort();
     }
