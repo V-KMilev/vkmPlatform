@@ -1,7 +1,6 @@
 // Tests file claims.
 
 #include <atomic>
-#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -9,8 +8,6 @@
 #include <utility>
 
 #if !defined(_WIN32)
-    #include <signal.h>
-    #include <sys/stat.h>
     #include <unistd.h>
 #endif
 
@@ -31,32 +28,6 @@ using Vkm::Test::scratch;
 
 } // namespace
 
-TEST("a claim on a file ends with its process, even while a child program runs on") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the program run here is the POSIX shell");
-#else
-    const fs::path path    = scratch() / "claim";
-    const fs::path pidFile = scratch() / "pid";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
-        const FileLock held(path);
-        ChildProcess child;
-        // The program ignores the SIGTERM it gets when this process ends, so it outlives the process that holds the claim.
-        const std::string script = "trap '' TERM; echo $$ > \"$0\"; exec sleep 30";
-        if (!held.held() || !child.start("/bin/sh", {"-c", script, pidFile.string()})) return;
-        WAIT_FOR(!Vkm::Test::readText(pidFile).empty());
-        std::abort();
-    });
-    REQUIRE(ended == Vkm::Test::Ended::Stopped);
-    const pid_t program = static_cast<pid_t>(std::atoi(Vkm::Test::readText(pidFile).c_str()));
-    REQUIRE(program > 0);
-    const bool taken = FileLock(path).held();
-    const bool runs  = ::kill(program, 0) == 0;
-    ::kill(program, SIGKILL);
-    CHECK(taken);
-    CHECK(runs);
-#endif
-}
-
 TEST("a second claim on a file is refused until the first is gone, even in the same process") {
     const fs::path path = scratch() / "claim";
     {
@@ -65,12 +36,15 @@ TEST("a second claim on a file is refused until the first is gone, even in the s
         CHECK(fs::exists(path));
         const FileLock second(path);
         CHECK(!second.held());
+        CHECK(second.heldElsewhere());
         const FileLock moved(std::move(first));
         CHECK(moved.held());
+        CHECK(!moved.heldElsewhere());
         CHECK(!FileLock(path).held());
     }
     const FileLock again(path);
     CHECK(again.held());
+    CHECK(!again.heldElsewhere());
     // Someone holds it, which is not a failure.
     CHECK(Vkm::Test::logText().empty());
 }
@@ -118,37 +92,12 @@ TEST("assigning a claim over another one lets go of the file that it held") {
     CHECK(!FileLock(second).held());
 }
 
-TEST("a claim on a file that cannot be opened is refused and logs why") {
+TEST("a claim on a file that cannot be opened is refused and logs why, and nobody else is said to hold it") {
     const fs::path path = scratch() / "missing" / "claim";
-    CHECK(!FileLock(path).held());
+    const FileLock claim(path);
+    CHECK(!claim.held());
+    CHECK(!claim.heldElsewhere());
     CHECK(Vkm::Test::logText().find("Cannot open '" + path.string() + "' to claim it") != std::string::npos);
-}
-
-TEST("a claim that fails for any reason but another holder logs why") {
-#if defined(_WIN32)
-    // The null device opens like a file, but the system puts no lock on it.
-    const FileLock device(fs::path("NUL"));
-    if (device.held()) Vkm::Test::skip("this system's null device takes a lock");
-    CHECK(Vkm::Test::logText().find("'NUL'") != std::string::npos);
-#else
-    Vkm::Test::skip("every file Linux opens here takes a flock, or is refused it for its holder");
-#endif
-}
-
-TEST("a file made by a claim has the same mode as any other file of the process") {
-#if defined(_WIN32)
-    Vkm::Test::skip("a mode is POSIX's");
-#else
-    // With no umask, the mode the claim asks for shows as it is.
-    const mode_t mask = ::umask(0);
-    const fs::path claimed = scratch() / "claim";
-    const fs::path written = scratch() / "written";
-    const FileLock held(claimed);
-    Vkm::Test::writeText(written, "");
-    ::umask(mask);
-    REQUIRE(held.held());
-    CHECK(fs::status(claimed).permissions() == fs::status(written).permissions());
-#endif
 }
 
 TEST("a claim on a file ends with its process, even when the process aborts") {

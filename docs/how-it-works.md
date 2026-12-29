@@ -131,6 +131,20 @@ A `FileLock` is a lock that the system holds, `flock` on Linux and `LockFileEx` 
 
 A Windows lock is mandatory: it blocks the reads and writes of every other handle, even in the same process. A claimed log could then not be written. So the lock is on one byte that lies past the end of any real file.
 
+### A file's flush
+
+`flushToDisk` calls `fsync` on Linux and `FlushFileBuffers` on Windows. It opens the file by its path, which is enough: the system then writes all that it has of the file in memory, whichever handle that came from. Nobody can say beforehand how long that takes, because the disk may first have other writes to finish.
+
+A program that renames a new file over an old one, and needs one of the two after a power cut, flushes the new one before the rename. Otherwise the disk may hold the new name before the new file's data, and a power cut in between can leave an empty file. A program that cannot wait may rename first and flush on another thread. That makes the time in which a cut can hurt short, and does not end it.
+
+### A file's replacement
+
+A rename puts a new file in an old one's place in one step, and on Linux nobody who has the old one open is in its way. On Windows everybody is, so `replaceFile` does more there.
+
+- **It finds out what is in the way.** Windows gives one answer, "access denied", for a folder, for a read-only file and for a file that is open. Only the last one passes, so only then is the rename tried again. Opening the target for its deletion tells which it is.
+- **It replaces a file that is open,** if everyone who has it open lets it be deleted. The plain rename cannot do that, but a rename by the rules of POSIX can (`FILE_RENAME_FLAG_POSIX_SEMANTICS`), on a file system that knows it. `flushToDisk` opens a file so, and is therefore not in the way of the next write there.
+- **It looks again** for the rest, as Windows tells nobody when a file is closed.
+
 ### This process
 
 `executableDir` asks the system (`/proc/self/exe`, `GetModuleFileNameW`).
@@ -151,7 +165,7 @@ When a console closes, Windows ends the process as soon as its handler returns. 
 
 **When more than one thread crashes,** the first one writes the report. The others wait in their handlers, so that they neither end the process early nor write over the report. They wait while the report goes on: the reporting thread counts its steps, which are the log written out, each piece of the report and each callback of the minidump. When no step comes for as long as vkmLog waits for the slowest disk (`Log::CRASH_WAIT`), the others go on, because the report may be stuck on a loader lock that their own crash holds. A crash inside the report comes back on the reporting thread, which writes no second report. On Linux there is one exception. The system holds back the signal that is being handled, so a crash inside the report that raises the same signal ends the process at once.
 
-**A stack overflow** needs stack of its own to be reported on. The thread that called `reportCrashes` and each of the pool's workers keep 64 KiB for it (`CrashStack`), and no other thread does. On Windows the minidump is written on it too, and the test of an overflow checks that the minidump is whole. On Linux the kernel first puts the processor's registers there, so what it needs for them comes on top, and a test checks that a report fits. AddressSanitizer makes every frame on it larger, and writes its own report on it after this one.
+**A stack overflow** needs stack of its own to be reported on. The thread that called `reportCrashes` and each of the pool's workers keep 64 KiB for it (`CrashStack`), and no other thread does. On Windows the minidump is written on it too, and the test of an overflow checks that the minidump is whole. On Linux the kernel first puts the processor's registers there, so what it needs for them comes on top. AddressSanitizer makes every frame on it larger, and writes its own report on it after this one.
 
 **On Linux:**
 

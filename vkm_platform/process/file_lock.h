@@ -42,6 +42,13 @@ class FileLock {
          */
         bool held() const { return m_handle != INVALID; }
 
+        /**
+         * @brief Whether the claim was refused because someone else holds the file.
+         *
+         * False when it failed for any other reason, such as a file system that takes no locks: nobody can say then whether the file is in use.
+         */
+        bool heldElsewhere() const { return m_heldElsewhere; }
+
     private:
         static constexpr intptr_t INVALID = -1;  ///< Both a bad descriptor and Windows' INVALID_HANDLE_VALUE are -1.
 
@@ -52,7 +59,8 @@ class FileLock {
         void release() noexcept;
 
     private:
-        intptr_t m_handle = INVALID;  ///< A descriptor on Linux, a HANDLE on Windows.
+        intptr_t m_handle        = INVALID;  ///< A descriptor on Linux, a HANDLE on Windows.
+        bool     m_heldElsewhere = false;
 };
 
 } // namespace Vkm::Platform

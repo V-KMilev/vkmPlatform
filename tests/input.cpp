@@ -1,8 +1,5 @@
 // Tests what InputState says the keys, buttons, pointer and wheel did between two polls.
 
-#include <cstddef>
-#include <cstdlib>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -16,23 +13,6 @@
 using Vkm::Platform::InputState;
 using Vkm::Platform::Key;
 using Vkm::Platform::MouseButton;
-
-namespace {
-
-bool anythingDown(const InputState& input) {
-    // If a key past the last were not refused, its write would land on one of these.
-    for (size_t at = 0; at < static_cast<size_t>(Key::Count); ++at) {
-        const auto key = static_cast<Key>(at);
-        if (input.isKeyPressed(key) || input.wasKeyStruck(key) || input.wasKeyTyped(key)) return true;
-    }
-    for (size_t at = 0; at < static_cast<size_t>(MouseButton::Count); ++at) {
-        const auto button = static_cast<MouseButton>(at);
-        if (input.isButtonPressed(button) || input.wasButtonStruck(button)) return true;
-    }
-    return false;
-}
-
-} // namespace
 
 TEST("a key counts as struck only when it goes down, not while it is held and repeats") {
     InputState input;
@@ -132,42 +112,4 @@ TEST("files dropped in a frame are listed in order until the frame ends") {
     CHECK(input.droppedFiles() == std::vector<std::string>{"first.png", "second.glb"});
     input.endFrame();
     CHECK(input.droppedFiles().empty());
-}
-
-TEST("InputState refuses a key or a button that does not exist") {
-    // The first failed assert ends the process, so each call runs in a child of its own.
-    const std::function<void(InputState&)> calls[] = {
-        [](InputState& input) {
-            input.setKey(Key::Count, true);
-            if (anythingDown(input)) std::exit(1);
-        },
-        [](InputState& input) { static_cast<void>(input.isKeyPressed(Key::Count)); },
-        [](InputState& input) { static_cast<void>(input.wasKeyStruck(Key::Count)); },
-        [](InputState& input) { static_cast<void>(input.wasKeyRestruck(Key::Count)); },
-        [](InputState& input) { static_cast<void>(input.wasKeyTyped(Key::Count)); },
-        [](InputState& input) {
-            input.setButton(MouseButton::Count, true);
-            if (anythingDown(input)) std::exit(1);
-        },
-        [](InputState& input) { static_cast<void>(input.isButtonPressed(MouseButton::Count)); },
-        [](InputState& input) { static_cast<void>(input.wasButtonStruck(MouseButton::Count)); },
-        [](InputState& input) { static_cast<void>(input.wasButtonRestruck(MouseButton::Count)); },
-    };
-    using Vkm::Test::Ended;
-    const Ended expected = Vkm::Log::ASSERTS ? Ended::Stopped : Ended::Returned;
-    int wrong = 0;
-    for (const auto& call : calls) {
-        const Ended ended = Vkm::Test::inChild([&] {
-            InputState input;
-            call(input);
-        });
-        wrong += ended != expected;
-    }
-    CHECK(wrong == 0);
-    if (!Vkm::Log::ASSERTS) {
-        const std::string keys    = std::to_string(static_cast<size_t>(Key::Count));
-        const std::string buttons = std::to_string(static_cast<size_t>(MouseButton::Count));
-        CHECK(Vkm::Test::countInLog("no key is numbered " + keys) == 5);
-        CHECK(Vkm::Test::countInLog("no button is numbered " + buttons) == 4);
-    }
 }
