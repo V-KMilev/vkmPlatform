@@ -75,13 +75,15 @@ vkm_test_includes("vkm_platform: every file includes only headers that it is all
         "vkm_log/.*"
         "GLFW/glfw3(native)?.h in glfw_api.h"
         "windows.h in windows_api.h"
+        "winsock2.h|ws2tcpip.h in winsock_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
         "dbghelp.h in failure.cpp"
-        "linux/close_range.h in child_process.cpp"
+        "linux/close_range.h in program_start.cpp"
+        "termios.h in terminal_process.cpp"
         "linux/futex.h in thread_pool.cpp"
         "pthread.h in thread_local_objects.cpp"
-        "dlfcn.h|execinfo.h|fcntl.h|link.h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "dlfcn.h|execinfo.h|fcntl.h|link.h|netinet/[a-z]+[.]h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
         "tracy/Tracy.hpp in profile.h"
 )
 set(_doors "vkm_platform: no public header but glfw_api.h leads to GLFW's or Windows' headers")
@@ -94,6 +96,9 @@ vkm_test_consumer("vkm_platform: a project can add the library, and is told when
 )
 vkm_test_calls("vkm_platform: the library calls Tracy only when its profiler is on" ${PROJECT_NAME} "[Tt]racy"
     CALLED ${VKM_PLATFORM_PROFILER}
+)
+vkm_test_calls("vkm_platform: the library links no call of a pseudo console, or no program with it would start on a Windows older than 10 1809" ${PROJECT_NAME} "PseudoConsole"
+    CALLED OFF
 )
 
 foreach(_target vkm_platform_tests vkm_platform_test_module vkm_platform_test_needed vkm_platform_test_needing vkm_platform_test_listener)

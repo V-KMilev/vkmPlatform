@@ -275,7 +275,7 @@ TEST("a program counts as exited even while something it started still writes to
 TEST("a program that writes a lot and exits at once is read to its last line") {
     ChildProcess child;
     REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"much"}));
-    const std::string said = withoutReturns(runToExit(child));
+    const std::string said  = withoutReturns(runToExit(child));
     const std::string whole = std::string(1 << 20, 'x') + "last\n";
     CHECK(child.exitCode() == 0);
     CHECK(said == whole);
@@ -413,15 +413,14 @@ TEST("a program hears its signals, whatever was ignored or blocked where it star
         ChildProcess child;
         REQUIRE(child.start("/bin/cat", {"/proc/self/status"}));
         runToExit(child);
-        // Each is a signal mask in hex. Signal n is bit n - 1.
+        // Each is a signal mask in hex.
         const std::string answer = child.answer();
         const auto mask = [&](const std::string& field) {
             const size_t at = answer.find(field + ":");
             return at == std::string::npos ? ~0ull : std::strtoull(answer.c_str() + at + field.size() + 1, nullptr, 16);
         };
         CHECK(mask("SigBlk") == 0);
-        CHECK((mask("SigIgn") & (1ull << (SIGPIPE - 1))) == 0);
-        CHECK((mask("SigIgn") & (1ull << (SIGTERM - 1))) == 0);
+        CHECK(mask("SigIgn") == 0);
     });
     CHECK(ended == Vkm::Test::Ended::Returned);
 #endif
@@ -467,18 +466,53 @@ TEST("a child program's input is empty, never this process's") {
     CHECK(!child.running());
 }
 
+TEST("a program that is talked with answers while it runs, however much it is told at once") {
+    ChildProcess child(LONG_GRACE);
+    CHECK(!child.write("nobody\n"));
+    REQUIRE(child.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"echo"}));
+    std::string answered;
+    const auto answers = [&](const std::string& line) {
+        answered += child.takeAnswer();
+        return withoutReturns(answered) == "heard " + line + "\n";
+    };
+    // The longest is more than the system holds for a program that does not read.
+    for (const size_t length : {5u, 1u << 20}) {
+        const std::string line(length, 'x');
+        answered.clear();
+        REQUIRE(child.write(line + "\n"));
+        WAIT_FOR(answers(line));
+        CHECK(child.running());
+    }
+}
+
+TEST("a write to a program that does not read fails at the grace, and one to a program that has exited at once") {
+    ChildProcess deaf(std::chrono::milliseconds(100));
+    REQUIRE(deaf.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"deaf"}));
+    CHECK(!deaf.write(std::string(1 << 20, 'x')));
+    // The program holds a part of that, so nothing may follow it.
+    CHECK(!deaf.write("x"));
+    CHECK(deaf.running());
+
+    ChildProcess gone(LONG_GRACE);
+    REQUIRE(gone.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"input"}));
+    REQUIRE(gone.write("a line"));
+    runToExit(gone);
+    CHECK(withoutReturns(gone.answer()) == "read\n");
+    CHECK(!gone.write(std::string(1 << 20, 'x')));
+}
+
 TEST("a batch file gets each argument whole, or does not start") {
 #if !defined(_WIN32)
     Vkm::Test::skip("a batch file is Windows'");
 #else
-    // cmd.exe reads its line again: & starts another command, = splits an argument, and a backslash escapes nothing.
+    // cmd.exe reads its line again: & starts another command, = splits an argument, and a backslash escapes nothing. The program that a batch file hands its words to reads one before a quote as an escape, so those at the end come doubled.
     const fs::path batch = scratch() / "R&D" / "args.bat";
     Vkm::Test::writeText(batch, "@echo [%1] [%2] [%3] [%4]\r\n");
     ChildProcess child;
     REQUIRE(child.start(batch, {"Tom&echo.INJECTED", "two words", "x=y", "C:\\dir\\"}));
     runToExit(child);
     const std::string output   = child.answer();
-    const std::string expected = "[\"Tom&echo.INJECTED\"] [\"two words\"] [\"x=y\"] [\"C:\\dir\\\"]";
+    const std::string expected = "[\"Tom&echo.INJECTED\"] [\"two words\"] [\"x=y\"] [\"C:\\dir\\\\\"]";
     CHECK(output.find(expected) != std::string::npos);
     CHECK(child.exitCode() == 0);
 

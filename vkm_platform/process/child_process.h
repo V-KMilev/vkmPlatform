@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -20,9 +21,11 @@ struct Program;
  *
  * Both its outputs are read on a thread of this object's own, so a program that fills one never blocks on the other. Standard error is what it says while it runs: poll takeOutput() and running() each frame. Standard output is a tool's answer: read answer() once the program has exited. Its standard input is empty.
  *
- * Call it from one thread at a time. Only takeOutput() and running() may also be called while another thread is in stop(), which can take as long as the grace.
+ * A program that this process talks with is started by converse() instead: write() gives it input, and takeAnswer() what it answered so far.
  *
- * It inherits no handle of this process but those three. On Linux it starts with no signal blocked, and with SIGTERM and SIGPIPE at their defaults; any other signal this process ignores, it ignores too.
+ * Call it from one thread at a time. Only takeOutput(), takeAnswer() and running() may also be called while another thread is in stop(), which can take as long as the grace.
+ *
+ * It inherits no handle of this process but those three. On Linux it starts with no signal blocked or ignored.
  *
  * stop() ends the program and everything it started, and so does destroying this object. If this process dies without stopping it, Windows ends all of them. Linux sends SIGTERM to the program alone, when the thread that started it ends, so start it from a thread that lives as long as the program should.
  */
@@ -63,6 +66,26 @@ class ChildProcess {
         );
 
         /**
+         * @brief Start @p program as start() does, with an input that write() fills.
+         *
+         * Its input ends when it is stopped.
+         */
+        [[nodiscard]] bool converse(
+            const std::filesystem::path& program,
+            const std::vector<std::string>& args,
+            const std::filesystem::path& workingDir = {}
+        );
+
+        /**
+         * @brief Write @p bytes to the input of a program that converse() started.
+         *
+         * It returns at once while the program reads its input: the system holds some 64 KB for it.
+         *
+         * @return Whether all of it was written. False once the program has closed its input or exited, and when it read too little for as long as the grace; its input then ends, because it holds a part of @p bytes.
+         */
+        [[nodiscard]] bool write(std::string_view bytes);
+
+        /**
          * @brief Ask the program and everything it started to stop, end what is left after the grace, and wait for it.
          *
          * Asking is SIGTERM to the group on Linux, which does not reach a process that left the group, as a daemon does. On Windows it sets the stop event of each process that called listenForStop(); if none did, they are ended at once.
@@ -72,8 +95,11 @@ class ChildProcess {
         /// What the program wrote to its standard error since the last call, which may end in the middle of a line.
         std::string takeOutput();
 
-        /// Everything the program wrote to its standard output, once it has exited or been stopped; empty while it runs.
+        /// Everything the program wrote to its standard output, but for what takeAnswer() gave, once it has exited or been stopped; empty while it runs.
         std::string answer() const;
+
+        /// What the program wrote to its standard output since the last call, which may end in the middle of a line.
+        std::string takeAnswer();
 
         /// Whether a program was started and has not yet exited.
         bool running() const;
@@ -86,6 +112,14 @@ class ChildProcess {
         int exitCode() const;
 
     private:
+        /// What start() and converse() do. Without @p talks, the program's input is empty.
+        bool begin(
+            const std::filesystem::path& program,
+            const std::vector<std::string>& args,
+            const std::filesystem::path& workingDir,
+            bool talks
+        );
+
         /// Keep what the program writes until it exits, then keep its exit code.
         void readUntilExit();
 
@@ -96,7 +130,7 @@ class ChildProcess {
 
         mutable std::mutex m_mutex;   ///< Guards the members below, which the reader writes while it runs.
         std::string        m_output;  ///< The part of its standard error that takeOutput() has not taken yet.
-        std::string        m_answer;  ///< All of its standard output.
+        std::string        m_answer;  ///< The part of its standard output that takeAnswer() has not taken yet.
         int                m_exitCode = -1;
         bool               m_running  = false;
 };
