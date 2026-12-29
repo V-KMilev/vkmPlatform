@@ -74,20 +74,12 @@ TEST("every key and button has a name of its own, exactly the one that people se
     CHECK(!buttonNamed("W").has_value());
 }
 
-TEST("each key has exactly one GLFW code, and any other code gives no key") {
-    std::vector<int> codes(static_cast<size_t>(Key::Count), 0);
+TEST("each key and button has exactly one GLFW code, and any other code gives none") {
+    std::vector<int> keyCodes(static_cast<size_t>(Key::Count), 0);
     for (int code = -1; code <= GLFW_KEY_LAST + 64; ++code) {
-        if (const std::optional<Key> key = keyFromGlfw(code)) ++codes[static_cast<size_t>(*key)];
+        if (const std::optional<Key> key = keyFromGlfw(code)) ++keyCodes[static_cast<size_t>(*key)];
     }
-    int unmapped = 0;
-    int twice    = 0;
-    for (const int count : codes) {
-        unmapped += count == 0;
-        twice += count > 1;
-    }
-    CHECK(unmapped == 0);
-    CHECK(twice == 0);
-
+    CHECK(keyCodes == std::vector<int>(static_cast<size_t>(Key::Count), 1));
     CHECK(keyFromGlfw(GLFW_KEY_SPACE) == std::optional<Key>(Key::Space));
     CHECK(keyFromGlfw(GLFW_KEY_A) == std::optional<Key>(Key::A));
     CHECK(keyFromGlfw(GLFW_KEY_WORLD_2) == std::optional<Key>(Key::World2));
@@ -98,19 +90,16 @@ TEST("each key has exactly one GLFW code, and any other code gives no key") {
     for (const int code : {GLFW_KEY_UNKNOWN, 0, 31, 33, GLFW_KEY_LAST + 1, 1000, INT_MIN, INT_MAX}) {
         CHECK(!keyFromGlfw(code).has_value());
     }
-}
 
-TEST("each mouse button has exactly one GLFW code, and any other code gives no button") {
+    std::vector<int> buttonCodes(static_cast<size_t>(MouseButton::Count), 0);
+    for (int code = -1; code <= GLFW_MOUSE_BUTTON_LAST + 8; ++code) {
+        if (const std::optional<MouseButton> button = mouseButtonFromGlfw(code)) ++buttonCodes[static_cast<size_t>(*button)];
+    }
+    CHECK(buttonCodes == std::vector<int>(static_cast<size_t>(MouseButton::Count), 1));
     CHECK(mouseButtonFromGlfw(GLFW_MOUSE_BUTTON_LEFT) == std::optional<MouseButton>(MouseButton::Left));
     CHECK(mouseButtonFromGlfw(GLFW_MOUSE_BUTTON_RIGHT) == std::optional<MouseButton>(MouseButton::Right));
     CHECK(mouseButtonFromGlfw(GLFW_MOUSE_BUTTON_MIDDLE) == std::optional<MouseButton>(MouseButton::Middle));
     CHECK(mouseButtonFromGlfw(GLFW_MOUSE_BUTTON_4) == std::optional<MouseButton>(MouseButton::Button4));
     CHECK(mouseButtonFromGlfw(GLFW_MOUSE_BUTTON_8) == std::optional<MouseButton>(MouseButton::Button8));
-    std::vector<int> codes(static_cast<size_t>(MouseButton::Count), 0);
-    for (int code = -1; code <= GLFW_MOUSE_BUTTON_LAST + 8; ++code) {
-        if (const auto button = mouseButtonFromGlfw(code)) ++codes[static_cast<size_t>(*button)];
-    }
-    CHECK(codes == std::vector<int>(static_cast<size_t>(MouseButton::Count), 1));
-    CHECK(!mouseButtonFromGlfw(-1).has_value());
-    CHECK(!mouseButtonFromGlfw(GLFW_MOUSE_BUTTON_LAST + 1).has_value());
+    for (const int code : {-1, GLFW_MOUSE_BUTTON_LAST + 1}) CHECK(!mouseButtonFromGlfw(code).has_value());
 }

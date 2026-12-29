@@ -16,19 +16,16 @@ using Vkm::Test::countInLog;
 using Vkm::Test::scratch;
 using Vkm::Test::writeText;
 
-TEST("a file is flushed while the stream that wrote it is still open, and nothing is said") {
+TEST("a file is flushed while its stream is still open, and a missing one is not made") {
     const fs::path path = scratch() / "save";
     std::ofstream out(path, std::ios::binary);
     out << "kept";
     out.flush();
     CHECK(flushToDisk(path));
-    CHECK(countInLog("flush") == 0);
-}
 
-TEST("a file that is not there is not flushed, not made and not said") {
-    const fs::path path = scratch() / "none";
-    CHECK(!flushToDisk(path));
-    CHECK(!flushToDisk(path / "deeper"));
-    CHECK(!fs::exists(path));
+    const fs::path missing = scratch() / "missing";
+    CHECK(!flushToDisk(missing));
+    CHECK(!flushToDisk(missing / "deeper"));
+    CHECK(!fs::exists(missing));
     CHECK(countInLog("flush") == 0);
 }

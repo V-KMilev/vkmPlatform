@@ -2,7 +2,7 @@
 //
 // Without a mode it says "started", checks every 10 ms whether it should stop, says so when it is asked and exits with 0. Otherwise it ends by itself after two minutes, with 5. Four modes change that:
 //
-// - "claim" and a file: first claims the file, and holds the claim until it ends.
+// - "claim" and a file: first claims the file, and never checks for a stop.
 // - "deaf" never checks for a stop.
 // - "leave" and a file: first starts a copy of itself in mode "late" that ignores a stop.
 // - "load" and a library: first loads a copy of the library, and never checks for a stop.
@@ -20,7 +20,7 @@
 // - "heed" and a file: writes "listening" into the file once it listens for a stop, and "asked" when it is asked.
 // - "input": answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
 // - "fail": tells the person running it that it stops, and exits with 3.
-// - "own": makes an object of its thread's own, which answers "destroyed" as the program ends.
+// - "own": a thread makes the objects "a", "b" and one that makes "c" as it is destroyed, and then the main thread makes "m". Each answers its name as it is destroyed.
 //
 // Four modes crash, after reportCrashes() with the folder they are given:
 //
@@ -31,6 +31,7 @@
 //
 // With "handed" last, "crash" and "abort" first install a handler of their own, which answers "handed on" and ends the process.
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -99,9 +100,26 @@ void sayWhole(bool answer, const char* said) {
 #endif
 }
 
-struct Own {
-    ~Own() { sayWhole(true, "destroyed\n"); }
+struct Named {
+    const char* name;
+
+    ~Named() { sayWhole(true, name); }
 };
+
+struct MakesAnother {
+    ~MakesAnother() { thread_local const Named t_another{"c"}; }
+};
+
+#if defined(__MINGW32__) && !defined(__clang__)
+// Only GCC for Windows allocates a thread's own objects. Windows takes back a block of more than a megabyte as soon as it is freed, so a destructor that comes after that ends the program.
+struct Large {
+    std::array<int, (2 << 20) / sizeof(int)> values{};
+
+    ~Large() {
+        if (values.back() != 7) std::_Exit(5);
+    }
+};
+#endif
 
 // This runs while a crash is handled, so it goes past the C library's buffers.
 void sayHandedOn() {
@@ -275,7 +293,16 @@ int main(int argc, char** argv) {
         return 3;
     }
     if (argc > 1 && std::strcmp(argv[1], "own") == 0) {
-        thread_local const Own t_own;
+        std::thread([] {
+#if defined(__MINGW32__) && !defined(__clang__)
+            thread_local Large t_large;
+            t_large.values.back() = 7;
+#endif
+            thread_local const Named        t_first{"a"};
+            thread_local const Named        t_second{"b"};
+            thread_local const MakesAnother t_third;
+        }).join();
+        thread_local const Named t_main{"m"};
         return 0;
     }
     if (argc > 2 && std::strcmp(argv[1], "heed") == 0) {
@@ -305,13 +332,14 @@ int main(int argc, char** argv) {
     }
 
     std::optional<Vkm::Platform::FileLock> claim;
-    if (argc > 2 && std::strcmp(argv[1], "claim") == 0 && !claim.emplace(argv[2]).held()) return 6;
+    const bool claims = argc > 2 && std::strcmp(argv[1], "claim") == 0;
+    if (claims && !claim.emplace(argv[2]).held()) return 6;
 
     Vkm::Platform::DynamicLibrary library;
     const bool loads = argc > 2 && std::strcmp(argv[1], "load") == 0;
     if (loads && !library.loadCopy(argv[2])) return 6;
 
-    const bool listens = argc < 2 || (std::strcmp(argv[1], "deaf") != 0 && !loads);
+    const bool listens = argc < 2 || (std::strcmp(argv[1], "deaf") != 0 && !claims && !loads);
     if (listens) Vkm::Platform::listenForStop();
     std::fprintf(stderr, "started\n");
     for (int i = 0; i < 12000; ++i) {

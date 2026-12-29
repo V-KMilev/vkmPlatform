@@ -10,11 +10,15 @@ A `Window` is one GLFW window. It is open from its constructor to its destructor
 
 **Setting the same thing again costs nothing.** If the window already has a mode, a vsync setting or a cursor mode, asking for it again calls neither GLFW nor the surface. A loop can therefore work these out and set them every frame.
 
-**A fullscreen window** is created fullscreen. Creating it hidden and then switching it would fail: on Wayland it would never be shown, and on Windows it would be shown without the focus. It asks for the monitor's current refresh rate as well as its size, because otherwise GLFW takes the fastest mode of that size and the display changes mode.
+**A window that fills its monitor,** fullscreen or borderless, is created on that monitor. Creating it hidden and then giving it the monitor would fail: on Wayland it would never be shown, and on Windows it would be shown without the focus. It asks for the monitor's current refresh rate as well as its size, because otherwise GLFW takes the fastest mode of that size and the display changes mode.
 
-**A fullscreen window whose monitor is disconnected takes another.** GLFW takes it off the monitor and leaves it a framed window in the desktop's corner. The next poll makes it fullscreen again, on the monitor it then overlaps most. While no monitor is left, every poll tries again. A minimized window waits until it is restored, because GLFW shows a window that it puts on a monitor.
+**A borderless window stays when the user leaves it.** That is all in which it differs from a fullscreen one, which GLFW minimizes as another window takes the focus, and lays over all other windows on Windows. For a borderless window the library turns the first off (`GLFW_AUTO_ICONIFY`) and takes the second back, so the window that has the focus can lie over it. A window that goes from borderless to fullscreen keeps its monitor, and GLFW then leaves its place among the others as it was. So the library sets both each time a window takes a mode that fills the monitor.
 
-**A windowed window** is made hidden, placed, and then shown, so it never appears anywhere else first. It is sized so that its frame fills the monitor's work area, and then it is maximized. The size is the one it returns to when it is restored. It also matters on Windows, which keeps a window maximized if it was maximized before it went fullscreen, so maximizing it again changes nothing. Once it is maximized, the desktop fits the frame to the screen, however it draws the frame. On X11 GLFW asks the window manager for the frame of a hidden window, and it can wait forever for the answer. So a window that opens there leaves the frame out: its content alone is as large as the work area. One rule places the window for the constructor, for `setMode` and after a lost monitor.
+**It fits its monitor again when the user comes back.** The desktop may change its resolution while the user is away. X11 and Wayland then fit the window to its monitor by themselves, and Windows does not. So the first poll after the focus comes back fits it again. While a window fills its monitor, GLFW keeps the display from going to sleep, also when the user has left it.
+
+**A window whose monitor is disconnected takes another.** GLFW takes it off the monitor and leaves it a framed window in the desktop's corner. The next poll puts it on the monitor it then overlaps most. While no monitor is left, every poll tries again. A minimized window waits until it is restored, because GLFW shows a window that it puts on a monitor.
+
+**A windowed window** is made hidden, placed, and then shown, so it never appears anywhere else first. It is sized so that its frame fills the monitor's work area, and then it is maximized. The size is the one it returns to when it is restored. It also matters on Windows, which keeps a window maximized if it was maximized before it filled the monitor, so maximizing it again changes nothing. Once it is maximized, the desktop fits the frame to the screen, however it draws the frame. On X11 GLFW asks the window manager for the frame of a hidden window, and it can wait forever for the answer. So a window that opens there leaves the frame out: its content alone is as large as the work area. One rule places the window for the constructor, for `setMode` and after a lost monitor.
 
 GLFW keeps each hint for every window made later, and ImGui's detached panels are such windows. The window therefore puts back the two hints it sets for itself, which hide it and choose its refresh rate, as soon as it is made.
 
@@ -31,7 +35,7 @@ GLFW keeps each hint for every window made later, and ImGui's detached panels ar
 
 **The close button** only leaves a report. Its callback sets a mark, and the next poll takes it (`closeClicked`). Nothing closes by itself: the caller ends its loop, or asks the user first.
 
-**Sizes and the refresh rate are kept, not asked for.** On X11 every question is a round trip to the server, so callbacks keep the window's and the framebuffer's sizes, and whether it is minimized. The refresh rate is read when the window is made, moved or changes mode. A fullscreen window is on the monitor GLFW names. A windowed one is on the monitor it overlaps most. Wayland does not tell a window where it is, and GLFW warns about that, so there a windowed window counts as being on the monitor at the desktop's origin.
+**Sizes and the refresh rate are kept, not asked for.** On X11 every question is a round trip to the server, so callbacks keep the window's and the framebuffer's sizes, and whether it is minimized. The desktop may give a window another size than it asked for, and says so only in a later poll. So the log names the size once a poll has left it as it was, and again after each change. The refresh rate is read when the window is made, moved, changes mode or, fullscreen, has the focus back. A fullscreen window is on the monitor GLFW names. A windowed one is on the monitor it overlaps most. Wayland does not tell a window where it is, and GLFW warns about that, so there a windowed window counts as being on the monitor at the desktop's origin.
 
 ## Keys and buttons
 
@@ -125,6 +129,8 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 On Linux a library is opened with `RTLD_NOW | RTLD_LOCAL`. A missing symbol then fails at the load, and a library that is loaded again stays apart from the one before.
 
+**What a library needs may lie beside it.** On Linux the library says so itself, with `$ORIGIN` as its search path. On Windows the program decides, so `load` asks for the library's own folder, the program's and the system's. It leaves out `PATH`, because a library that is found there on one machine is missing on the next. Windows then says only that something is missing. So `load` reads the list of what each library needs, beginning with the one that did not load, and names the first that is in none of these folders.
+
 ### A file's claim
 
 A `FileLock` is a lock that the system holds, `flock` on Linux and `LockFileEx` on Windows, and not a mark in the file. That is how the claim ends with its process, even in a crash. A claim that waits blocks in that call, so the system wakes it when the holder lets go, and it looks at nothing meanwhile.
@@ -144,6 +150,10 @@ A rename puts a new file in an old one's place in one step, and on Linux nobody 
 - **It finds out what is in the way.** Windows gives one answer, "access denied", for a folder, for a read-only file and for a file that is open. Only the last one passes, so only then is the rename tried again. Opening the target for its deletion tells which it is.
 - **It replaces a file that is open,** if everyone who has it open lets it be deleted. The plain rename cannot do that, but a rename by the rules of POSIX can (`FILE_RENAME_FLAG_POSIX_SEMANTICS`), on a file system that knows it. `flushToDisk` opens a file so, and is therefore not in the way of the next write there.
 - **It looks again** for the rest, as Windows tells nobody when a file is closed.
+
+### A file's removal
+
+On Linux a deleted file loses its name at once, and whoever has it open goes on reading it. On Windows the name can stay until the last of them has closed the file, and nothing new can get that name before. `flushToDisk` has a file open for a moment, so a file that was just saved could still be seen after its deletion. `removeFile` deletes it by the rules of POSIX (`FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`), which frees the name at once. A file system that does not know them deletes the file in the old way.
 
 ### This process
 

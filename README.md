@@ -6,7 +6,7 @@ It has five parts, and each is a folder under `vkm_platform/`:
 
 | Part                               | What it gives a program                                                                                 |
 |------------------------------------|---------------------------------------------------------------------------------------------------------|
-| [`window/`](#the-window)           | The window, its cursor, and fullscreen or windowed mode                                                 |
+| [`window/`](#the-window)           | The window, its cursor, and its mode: fullscreen, borderless or windowed                                |
 | [`input/`](#input)                 | One frame of keys, buttons, pointer, wheel, typed text and dropped files                                |
 | [`time/`](#the-frame-pacer)        | A loop's frames held to a rate                                                                          |
 | [`threading/`](#the-thread-pool)   | One thread pool: loops split over the cores, and background tasks                                       |
@@ -84,7 +84,7 @@ The headers document every call, and [how it works](docs/how-it-works.md) explai
 
 A `Window` is open for as long as the object lives, and only one can be open at a time. GLFW requires that the window is made, polled and asked on the main thread.
 
-- **It opens on the primary monitor and has no size of its own.** `WindowMode::Fullscreen` takes the whole monitor in the video mode it already shows, and another one when that monitor is disconnected. `WindowMode::Windowed` fills the monitor's work area, maximized. `setMode` switches between them on the monitor the window is on. A tool that wants a smaller window calls GLFW's `glfwRestoreWindow` and `glfwSetWindowSize` with `glfwWindow()`.
+- **It opens on the primary monitor and has no size of its own.** `WindowMode::Fullscreen` and `WindowMode::Borderless` fill the monitor without a frame, in the video mode it already shows, and take another one when that monitor is disconnected. A fullscreen window lies over all others on Windows, and is minimized when the user goes to another one. A borderless window stays there, and the other can lie over it. `WindowMode::Windowed` fills the monitor's work area, maximized. `setMode` switches between them on the monitor the window is on. A tool that wants a smaller window calls GLFW's `glfwRestoreWindow` and `glfwSetWindowSize` with `glfwWindow()`.
 - **The close button is only a report.** `closeClicked()` says that it was pressed, and the program decides what to do.
 - **The window names no graphics API.** A renderer implements `WindowSurface`, which gives the window its hints, takes the window once it exists, presents each frame and sets the swap interval. The program hands the surface to the window it opens.
 
@@ -124,6 +124,7 @@ More: [threads](docs/how-it-works.md#threads).
 - **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone, and `heldElsewhere()` tells a claim that was refused from one that failed. The claim ends with the process, even in a crash.
 - **`flushToDisk`** waits until the disk holds what was written to a file.
 - **`replaceFile`** renames a file over another in one step. On Windows it waits, for as long as you choose, while another program has one of them open.
+- **`removeFile`** deletes a file, and frees its name at once, even while the file is being flushed.
 - **This process:** `executableDir`, `userConfigDir`, `userStateDir` and `userDocumentsDir` give the folders a program needs. `listenForStop` and `stopRequested` let it leave its loop when the system asks it to stop. `attachParentConsole` lets a Windows GUI program print to the console it was started from.
 - **Failures:** after `reportCrashes`, a crash leaves a report of what crashed, where, and its stack. `showFailure` tells the person at the screen why a program could not start.
 - **`VKM_PLATFORM_PREFER_DISCRETE_GPU()`** asks a Windows laptop with two GPUs for the discrete one. On Linux it does nothing.
@@ -159,7 +160,7 @@ Then `add_subdirectory` it, after the one target it needs and does not bring: `v
 
 Asserts follow vkmLog's switch, `VKM_LOG_ASSERTS`, or the build type when that is not set.
 
-**Using GLFW yourself,** as a `WindowSurface` does: the library links GLFW privately, so you get no include path to it. Link `glfw` and include `vkm_platform/glfw_api.h`, which is the only way to GLFW's header. GLFW is static unless you set `GLFW_LIBRARY_TYPE` to `SHARED` first. Do that when something else in your program links GLFW too.
+**Using GLFW yourself,** as a `WindowSurface` does: the library links GLFW privately, so you get no include path to it. Link `glfw` and include `vkm_platform/glfw_api.h`, which is the only way to GLFW's headers. GLFW is static unless you set `GLFW_LIBRARY_TYPE` to `SHARED` first. Do that when something else in your program links GLFW too.
 
 ## Headers
 
@@ -178,17 +179,18 @@ Each header is under `vkm_platform/`. The library's own headers are under `vkm_p
 | `process/file_lock.h`       | `FileLock`                                                                                                                                                  |
 | `process/file_flush.h`      | `flushToDisk`                                                                                                                                               |
 | `process/file_replace.h`    | `replaceFile`                                                                                                                                               |
+| `process/file_remove.h`     | `removeFile`                                                                                                                                                |
 | `process/this_process.h`    | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                               |
 | `process/failure.h`         | `reportCrashes`, `showFailure`                                                                                                                              |
 | `process/discrete_gpu.h`    | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`                                                                                                                        |
-| `glfw_api.h`                | GLFW's header, for code that links `glfw` itself                                                                                                            |
+| `glfw_api.h`                | GLFW's headers, for code that links `glfw` itself                                                                                                           |
 | `windows_api.h`             | The Windows headers, for the library's sources and `glfw_api.h`                                                                                             |
 
 ## Tests
 
 `VKM_PLATFORM_BUILD_TESTS` builds the library's suite, in `tests/`. It uses [vkmTest](https://github.com/V-KMilev/vkmTest), so add its target `vkm_test` before the library. Each test is a `TEST("what works")` in `tests/<topic>.cpp`. It becomes a CTest named `vkm_platform: <what works>` and runs in a process of its own. In a project that calls `enable_testing()`, run them with `ctest -L vkm_platform`, and add `-C <config>` under a multi-config generator. Beside them, CTests check the library as a consumer builds it: its includes and its CMake.
 
-The window is tested on GLFW's null platform, which needs no display. That covers its surface, its one monitor, its modes and its callbacks. `x11/window.cpp` also opens one on X11, on a virtual server (Xvfb) that it starts itself, and is skipped where Xvfb is not installed. What only a real desktop has is checked by hand: input arriving in a poll, the close button, how cursor modes and the icon look, the mouse's own movement, a second monitor, one that is disconnected, the video mode of a fullscreen window, and how the desktop maximizes and restores a window. Crashes are made in a child process, and the test reads the report they leave.
+The window is tested on GLFW's null platform, which needs no display. That covers its surface, its one monitor, its modes and its callbacks. `x11/window.cpp` also opens one on X11, on a virtual server (Xvfb) that it starts itself, and is skipped where Xvfb is not installed. On Windows, one test shows a fullscreen window on the desktop for a moment. What only a real desktop has is checked by hand: input arriving in a poll, the close button, how cursor modes and the icon look, the mouse's own movement, a second monitor, one that is disconnected, the video mode of a fullscreen window, how it lies beside other windows while they have the focus, and how the desktop maximizes and restores a window. Crashes are made in a child process, and the test reads the report they leave.
 
 ## License
 

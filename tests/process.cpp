@@ -4,8 +4,8 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -149,17 +149,27 @@ TEST("a child program's errors arrive while it runs, and its output and its exit
     CHECK(withoutReturns(child.answer()) == "answer 1\nanswer 2\nanswer 3\n");
 }
 
-TEST("start() fails and gives the system's reason when the program does not exist") {
+TEST("start() fails and gives the system's reason when there is no such program or folder to run in") {
 #if defined(_WIN32)
     const int notFound = ERROR_FILE_NOT_FOUND;
 #else
     const int notFound = ENOENT;
 #endif
-    ChildProcess missing;
-    CHECK(!missing.start(scratch() / "no such program", {}));
-    CHECK(!missing.running());
-    CHECK(missing.exitCode() == -1);
-    CHECK(missing.takeOutput().find(std::system_category().message(notFound)) != std::string::npos);
+    const std::string reason = std::system_category().message(notFound);
+    ChildProcess child;
+    CHECK(!child.start(scratch() / "no such program", {}));
+    CHECK(!child.running());
+    CHECK(child.exitCode() == -1);
+    CHECK(child.takeOutput().find(reason) != std::string::npos);
+
+    const fs::path nowhere = scratch() / "nowhere";
+    CHECK(!child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"where"}, nowhere));
+    CHECK(!child.running());
+    const std::string output = child.takeOutput();
+    CHECK(output.find(" in " + nowhere.string() + ": ") != std::string::npos);
+#if !defined(_WIN32)
+    CHECK(output.find(reason) != std::string::npos);
+#endif
 }
 
 TEST("stop() ends a program that ignores the request, and what it started, but not before the grace") {
@@ -186,32 +196,10 @@ TEST("stop() ends a program that ignores the request, and what it started, but n
 #endif
 }
 
-TEST("a relative path to a program starts from this process's working folder, not the child's") {
+TEST("a program is looked for from this process's working folder, and nowhere else") {
     const fs::path listener = Vkm::Platform::executableDir() / VKM_TEST_LISTENER;
-    const fs::path relative = fs::relative(listener, fs::current_path());
-    // The listener starts a copy of itself by its argv[0], from scratch(). The copy writes the file.
-    const fs::path finished = scratch() / "finished.txt";
+    const fs::path before   = fs::current_path();
     ChildProcess child;
-    REQUIRE(child.start(relative, {"leave", finished.string()}, scratch()));
-    CHECK(outputUntil(child, "started").find("started") != std::string::npos);
-    WAIT_FOR(!Vkm::Test::readText(finished).empty());
-    CHECK(Vkm::Test::readText(finished) == "finished");
-    child.stop();
-
-#if defined(_WIN32)
-    // cmd.exe would look for a batch file from the folder it runs in.
-    const fs::path batch = scratch() / "sub" / "hello.bat";
-    Vkm::Test::writeText(batch, "@echo hello\r\n");
-    fs::create_directories(scratch() / "elsewhere");
-    REQUIRE(child.start(fs::relative(batch, fs::current_path()), {}, scratch() / "elsewhere"));
-    runToExit(child);
-    CHECK(child.answer().find("hello") != std::string::npos);
-#endif
-}
-
-TEST("a program given by its name alone is looked for only in the working folder") {
-    ChildProcess child;
-    const fs::path before = fs::current_path();
     fs::current_path(scratch());
     // The listener is beside the suite, where a search by name on Windows would find it. No search is made.
     const bool startedFromAfar = child.start(VKM_TEST_LISTENER, {"where"});
@@ -223,6 +211,24 @@ TEST("a program given by its name alone is looked for only in the working folder
     CHECK(!startedFromAfar);
     CHECK(startedHere);
     CHECK(child.answer().find(Vkm::Platform::executableDir().filename().string()) != std::string::npos);
+
+    // The program runs in another folder. It starts a copy of itself by its argv[0], from there, and the copy writes the file.
+    const fs::path finished = scratch() / "finished.txt";
+    REQUIRE(child.start(fs::relative(listener, before), {"leave", finished.string()}, scratch()));
+    CHECK(outputUntil(child, "started").find("started") != std::string::npos);
+    WAIT_FOR(!Vkm::Test::readText(finished).empty());
+    CHECK(Vkm::Test::readText(finished) == "finished");
+    child.stop();
+
+#if defined(_WIN32)
+    // cmd.exe would look for a batch file from the folder it runs in.
+    const fs::path batch = scratch() / "sub" / "hello.bat";
+    Vkm::Test::writeText(batch, "@echo hello\r\n");
+    fs::create_directories(scratch() / "elsewhere");
+    REQUIRE(child.start(fs::relative(batch, before), {}, scratch() / "elsewhere"));
+    runToExit(child);
+    CHECK(child.answer().find("hello") != std::string::npos);
+#endif
 }
 
 TEST("a program counts as exited even while something it started still writes to its output") {
@@ -391,37 +397,18 @@ TEST("a child program is asked to stop when the process that started it dies") {
 #endif
 }
 
-TEST("a program hears a request to stop even if SIGTERM was ignored or blocked where it started") {
-#if defined(_WIN32)
-    Vkm::Test::skip("asking is SIGTERM on Linux");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // Both pass through exec. If they were not reset, the program would never hear the request and would be ended after the grace.
-        std::signal(SIGTERM, SIG_IGN);
-        sigset_t term;
-        sigemptyset(&term);
-        sigaddset(&term, SIGTERM);
-        REQUIRE(sigprocmask(SIG_BLOCK, &term, nullptr) == 0);
-        ChildProcess child(LONG_GRACE);
-        REQUIRE(child.start("/bin/sleep", {"600"}));
-        const auto before = Clock::now();
-        child.stop();
-        CHECK(Clock::now() - before < LONG_GRACE);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("a program starts with no signal blocked and with SIGPIPE at its default") {
+TEST("a program hears its signals, whatever was ignored or blocked where it started") {
 #if defined(_WIN32)
     Vkm::Test::skip("signals are POSIX's");
 #else
     const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // Both pass through exec. The host here ignores SIGPIPE, as a server does, and blocks a signal on the thread that starts the program.
+        // All of it passes through exec. The host here ignores SIGPIPE, as a server does. A program that did not hear SIGTERM would be ended only after the grace.
         std::signal(SIGPIPE, SIG_IGN);
+        std::signal(SIGTERM, SIG_IGN);
         sigset_t blocked;
         sigemptyset(&blocked);
         sigaddset(&blocked, SIGUSR1);
+        sigaddset(&blocked, SIGTERM);
         REQUIRE(sigprocmask(SIG_BLOCK, &blocked, nullptr) == 0);
         ChildProcess child;
         REQUIRE(child.start("/bin/cat", {"/proc/self/status"}));
@@ -434,6 +421,7 @@ TEST("a program starts with no signal blocked and with SIGPIPE at its default") 
         };
         CHECK(mask("SigBlk") == 0);
         CHECK((mask("SigIgn") & (1ull << (SIGPIPE - 1))) == 0);
+        CHECK((mask("SigIgn") & (1ull << (SIGTERM - 1))) == 0);
     });
     CHECK(ended == Vkm::Test::Ended::Returned);
 #endif
@@ -456,18 +444,6 @@ TEST("a child program runs in the folder it is given and gets each argument whol
     CHECK(output.find(fs::weakly_canonical(scratch() / "work").string() + "\n") != std::string::npos);
     CHECK(output.find("[two words][*]") != std::string::npos);
     CHECK(child.exitCode() == 0);
-#endif
-}
-
-TEST("start() fails and says why when the folder to run in does not exist") {
-    const fs::path nowhere = scratch() / "nowhere";
-    ChildProcess child;
-    CHECK(!child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"where"}, nowhere));
-    CHECK(!child.running());
-    const std::string output = child.takeOutput();
-    CHECK(output.find(" in " + nowhere.string() + ": ") != std::string::npos);
-#if !defined(_WIN32)
-    CHECK(output.find(std::strerror(ENOENT)) != std::string::npos);
 #endif
 }
 
@@ -562,37 +538,35 @@ TEST("the user's folders are the ones that the environment or the system names")
 #endif
 }
 
-TEST("a process that listens for a stop is told of SIGINT, SIGTERM and SIGHUP instead of being killed") {
+TEST("a process that listens for a stop is told of the signals that would end it") {
 #if defined(_WIN32)
     Vkm::Test::skip("the signals are raised here as POSIX raises them");
 #else
-    for (const int stop : {SIGINT, SIGTERM, SIGHUP}) {
-        const fs::path told = scratch() / ("told" + std::to_string(stop));
+    struct Row {
+        const char* name;
+        int         signal;
+        void        (*before)(int);
+        const char* told;
+    };
+    // The suite itself may run under nohup, so each row sets what its signal does before.
+    const Row rows[] = {
+        {"SIGINT",             SIGINT,  SIG_DFL, "yes"},
+        {"SIGTERM",            SIGTERM, SIG_DFL, "yes"},
+        {"SIGHUP",             SIGHUP,  SIG_DFL, "yes"},
+        {"SIGHUP under nohup", SIGHUP,  SIG_IGN, "no"},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.name);
+        const fs::path told = scratch() / row.name;
         const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
-            // The suite itself may run under nohup.
-            std::signal(stop, SIG_DFL);
+            std::signal(row.signal, row.before);
             Vkm::Platform::listenForStop();
-            std::raise(stop);
-            if (Vkm::Platform::stopRequested()) Vkm::Test::writeText(told, "yes");
+            std::raise(row.signal);
+            Vkm::Test::writeText(told, Vkm::Platform::stopRequested() ? "yes" : "no");
         });
         CHECK(ended == Vkm::Test::Ended::Returned);
-        CHECK(Vkm::Test::readText(told) == "yes");
+        CHECK(Vkm::Test::readText(told) == row.told);
     }
-#endif
-}
-
-TEST("a process that nohup started goes on when its terminal closes, though it listens for a stop") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the signals are raised here as POSIX raises them");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // As nohup does before it starts the program.
-        std::signal(SIGHUP, SIG_IGN);
-        Vkm::Platform::listenForStop();
-        std::raise(SIGHUP);
-        CHECK(!Vkm::Platform::stopRequested());
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
 #endif
 }
 
