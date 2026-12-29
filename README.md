@@ -120,6 +120,7 @@ More: [threads](docs/how-it-works.md#threads).
 ### Processes and files
 
 - **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started. One that is started with `converse` can also be written to, and its answers read while it runs.
+- **`TerminalProcess`** runs a program in a terminal of its own, which your program shows and types into. It carries the bytes both ways and gives the terminal its size, and what the bytes mean is for you to draw. No call that a frame needs waits. Closing the terminal ends the program, but not a browser that it opened.
 - **`DynamicLibrary`** loads a library and finds its symbols. It can load a copy, so that the original can be rebuilt while the program runs.
 - **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone, and `heldElsewhere()` tells a claim that was refused from one that failed. The claim ends with the process, even in a crash.
 - **`LocalConnection`** carries lines of text between two programs on this computer, both ways, and neither sending nor receiving waits. A `LocalListener` waits for programs to call. It takes only those that say its word, and no other computer reaches it.
@@ -134,7 +135,7 @@ More: [processes](docs/how-it-works.md#processes).
 
 ## Rules that hold everywhere
 
-- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead: it changes nothing, returns false or nothing, and logs the same reason at Error. A `Window` that is refused throws, like one that cannot open. Nothing notices a window or an input used off the main thread, nor a `ChildProcess` used from two threads at once.
+- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead: it changes nothing, returns false or nothing, and logs the same reason at Error. A `Window` that is refused throws, like one that cannot open. Nothing notices a window or an input used off the main thread, nor a `ChildProcess` or a `TerminalProcess` used from two threads at once.
 - **Text is UTF-8,** and so are paths. On Windows, `std::filesystem` and the system's narrow calls read text by the code page, so a program there must run with the UTF-8 one (`activeCodePage` in its manifest).
 
 ## Adding it to a project
@@ -152,7 +153,7 @@ Then `add_subdirectory` it, after the one target it needs and does not bring: `v
 #include "vkm_platform/window/window.h"
 ```
 
-**Requirements:** C++17 and CMake 3.28, with GCC 15.2 or Clang 21.1.8, the versions that CI builds with (`ci/toolchain.json`). The compiler must run as `g++` or `clang++`; clang-cl is refused. GLFW is C, so the project enables C as well as C++ at its top. On Linux, GLFW needs the X11 and the Wayland headers, because it builds for both, and a `ChildProcess` starts only on Linux 5.3 or later. The library links the system libraries it needs by itself.
+**Requirements:** C++17 and CMake 3.28, with GCC 15.2 or Clang 21.1.8, the versions that CI builds with (`ci/toolchain.json`). The compiler must run as `g++` or `clang++`; clang-cl is refused. GLFW is C, so the project enables C as well as C++ at its top. On Linux, GLFW needs the X11 and the Wayland headers, because it builds for both, and a `ChildProcess` or a `TerminalProcess` starts only on Linux 5.3 or later. On Windows, a `TerminalProcess` starts only on Windows 10 1809 or later. The library links the system libraries it needs by itself.
 
 | Option                     | Default | What                                                                                                     |
 |----------------------------|---------|----------------------------------------------------------------------------------------------------------|
@@ -179,6 +180,7 @@ Each header is under `vkm_platform/`. The library's own headers are under `vkm_p
 | `process/child_process.h`    | `ChildProcess`                                                                                                                                              |
 | `process/file_lock.h`        | `FileLock`                                                                                                                                                  |
 | `process/local_connection.h` | `LocalConnection`, `LocalListener`                                                                                                                          |
+| `process/terminal_process.h` | `TerminalProcess`, `TerminalSize`                                                                                                                           |
 | `process/file_flush.h`       | `flushToDisk`                                                                                                                                               |
 | `process/file_replace.h`     | `replaceFile`                                                                                                                                               |
 | `process/file_remove.h`      | `removeFile`                                                                                                                                                |

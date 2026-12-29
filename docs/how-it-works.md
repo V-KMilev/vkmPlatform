@@ -119,6 +119,20 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 **A batch file runs through cmd.exe,** which reads its line again and acts on `&`, `|` or `=` outside quotes. Every argument is quoted there. An argument with a character that quotes do not protect (a quote, a `%`, a line break) is refused and not run.
 
+### A program in a terminal of its own
+
+**The program believes that a person sits there.** It gets a pseudo terminal, so it asks its questions, draws in color and lets a line be edited as in any terminal. `TerminalProcess` carries the bytes. What they mean, and how a key is written, is for its user to know.
+
+**No thread reads it.** The system keeps what the program wrote until a frame takes it, some 14 KB on Linux and 64 KB on Windows, and holds the program back while that is full. So there is no lock, and no output that piles up in memory. The price is that a flood of text lasts longer than it would with a thread.
+
+**It is asked to stop by closing its terminal,** because a shell that a person types into ignores SIGTERM. The system then tells the program and what runs in front in the terminal: with SIGHUP on Linux, with the close event on Windows. The same happens when this process dies, so there is no signal of the parent's death. There is no job either, which would also end the browser that a login has opened. What a shell started in the background is the shell's to end.
+
+**The program's own end counts, and not the terminal's.** Something that the program left behind can hold the terminal open forever. So `takeOutput()` asks the system whether the program has exited, and then gives what the terminal still holds.
+
+**On Windows a thread closes the console,** because before Windows 11 24H2 that call returns only once the console has ended. The console first draws what is left, and may wait forever for a reader that has gone. So `takeOutput()` reads it meanwhile, and after `stop()` a second thread does, which drops it. The calls of such a console came with Windows 10 1809. They are looked up as the program runs, so a program that links the library starts on an older Windows too, and only `start()` fails there.
+
+**A child process starts through the same code** (`detail/program_start`), so names, arguments, batch files, refusals and inherited handles are alike. On Linux the new process shares this one's memory until its program runs (`vfork`), because to copy the memory of a process that holds gigabytes would take longer than a frame. `posix_spawn` shares it too, but can neither end the program with this process nor hand it a terminal that has no name.
+
 ### A dynamic library's copy
 
 `loadCopy` loads a copy, so that the original can be rebuilt while the program runs.
