@@ -10,11 +10,15 @@ A `Window` is one GLFW window. It is open from its constructor to its destructor
 
 **Setting the same thing again costs nothing.** If the window already has a mode, a vsync setting or a cursor mode, asking for it again calls neither GLFW nor the surface. A loop can therefore work these out and set them every frame.
 
-**A fullscreen window** is created fullscreen. Creating it hidden and then switching it would fail: on Wayland it would never be shown, and on Windows it would be shown without the focus. It asks for the monitor's current refresh rate as well as its size, because otherwise GLFW takes the fastest mode of that size and the display changes mode.
+**A window that fills its monitor,** fullscreen or borderless, is created on that monitor. Creating it hidden and then giving it the monitor would fail: on Wayland it would never be shown, and on Windows it would be shown without the focus. It asks for the monitor's current refresh rate as well as its size, because otherwise GLFW takes the fastest mode of that size and the display changes mode.
 
-**A fullscreen window whose monitor is disconnected takes another.** GLFW takes it off the monitor and leaves it a framed window in the desktop's corner. The next poll makes it fullscreen again, on the monitor it then overlaps most. While no monitor is left, every poll tries again. A minimized window waits until it is restored, because GLFW shows a window that it puts on a monitor.
+**A borderless window stays when the user leaves it.** That is all in which it differs from a fullscreen one, which GLFW minimizes as another window takes the focus, and lays over all other windows on Windows. For a borderless window the library turns the first off (`GLFW_AUTO_ICONIFY`) and takes the second back, so the window that has the focus can lie over it. A window that goes from borderless to fullscreen keeps its monitor, and GLFW then leaves its place among the others as it was. So the library sets both each time a window takes a mode that fills the monitor.
 
-**A windowed window** is made hidden, placed, and then shown, so it never appears anywhere else first. It is sized so that its frame fills the monitor's work area, and then it is maximized. The size is the one it returns to when it is restored. It also matters on Windows, which keeps a window maximized if it was maximized before it went fullscreen, so maximizing it again changes nothing. Once it is maximized, the desktop fits the frame to the screen, however it draws the frame. On X11 GLFW asks the window manager for the frame of a hidden window, and it can wait forever for the answer. So a window that opens there leaves the frame out: its content alone is as large as the work area. One rule places the window for the constructor, for `setMode` and after a lost monitor.
+**It fits its monitor again when the user comes back.** The desktop may change its resolution while the user is away. X11 and Wayland then fit the window to its monitor by themselves, and Windows does not. So the first poll after the focus comes back fits it again. While a window fills its monitor, GLFW keeps the display from going to sleep, also when the user has left it.
+
+**A window whose monitor is disconnected takes another.** GLFW takes it off the monitor and leaves it a framed window in the desktop's corner. The next poll puts it on the monitor it then overlaps most. While no monitor is left, every poll tries again. A minimized window waits until it is restored, because GLFW shows a window that it puts on a monitor.
+
+**A windowed window** is made hidden, placed, and then shown, so it never appears anywhere else first. It is sized so that its frame fills the monitor's work area, and then it is maximized. The size is the one it returns to when it is restored. It also matters on Windows, which keeps a window maximized if it was maximized before it filled the monitor, so maximizing it again changes nothing. Once it is maximized, the desktop fits the frame to the screen, however it draws the frame. On X11 GLFW asks the window manager for the frame of a hidden window, and it can wait forever for the answer. So a window that opens there leaves the frame out: its content alone is as large as the work area. One rule places the window for the constructor, for `setMode` and after a lost monitor.
 
 GLFW keeps each hint for every window made later, and ImGui's detached panels are such windows. The window therefore puts back the two hints it sets for itself, which hide it and choose its refresh rate, as soon as it is made.
 
@@ -31,7 +35,7 @@ GLFW keeps each hint for every window made later, and ImGui's detached panels ar
 
 **The close button** only leaves a report. Its callback sets a mark, and the next poll takes it (`closeClicked`). Nothing closes by itself: the caller ends its loop, or asks the user first.
 
-**Sizes and the refresh rate are kept, not asked for.** On X11 every question is a round trip to the server, so callbacks keep the window's and the framebuffer's sizes, and whether it is minimized. The refresh rate is read when the window is made, moved or changes mode. A fullscreen window is on the monitor GLFW names. A windowed one is on the monitor it overlaps most. Wayland does not tell a window where it is, and GLFW warns about that, so there a windowed window counts as being on the monitor at the desktop's origin.
+**Sizes and the refresh rate are kept, not asked for.** On X11 every question is a round trip to the server, so callbacks keep the window's and the framebuffer's sizes, and whether it is minimized. The desktop may give a window another size than it asked for, and says so only in a later poll. So the log names the size once a poll has left it as it was, and again after each change. The refresh rate is read when the window is made, moved, changes mode or, fullscreen, has the focus back. A fullscreen window is on the monitor GLFW names. A windowed one is on the monitor it overlaps most. Wayland does not tell a window where it is, and GLFW warns about that, so there a windowed window counts as being on the monitor at the desktop's origin.
 
 ## Keys and buttons
 
@@ -96,6 +100,8 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 **Its output is two pipes.** Both are read on one thread of the object's own, so a program that fills one pipe never waits for a reader of the other. Standard error is what the program says while it runs, and a caller polls it with `takeOutput()` from its frame. Standard output is a tool's answer, and `answer()` gives it whole once the program has exited. Its input is empty. This process's own input could be a terminal, which stops a reader of another group, or a pipe that never ends.
 
+**A program can be talked with.** `converse()` gives it an input that `write()` fills, and `takeAnswer()` gives what it answered so far. A write goes straight to the system, which holds some 64 KB, so it returns at once while the program reads. For a program that has stopped reading it waits no longer than the grace, and then ends the input, because half a message is left in it. On Linux the input is a socket and not a pipe, because a write to a pipe whose reader has gone raises SIGPIPE.
+
 **It inherits only its three standard handles.** Another inheritable handle of this process would stay open in the program for as long as it runs. That could be the pipe of another `ChildProcess` that is just starting, whose reader would then never see its end. It could be a socket opened without close-on-exec, whose port a server could then not bind again.
 
 **Its name is a path,** even when it is a bare name, and it starts at this process's working folder. A search would find a program that someone planted ahead of the one meant.
@@ -113,6 +119,20 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 **A batch file runs through cmd.exe,** which reads its line again and acts on `&`, `|` or `=` outside quotes. Every argument is quoted there. An argument with a character that quotes do not protect (a quote, a `%`, a line break) is refused and not run.
 
+### A program in a terminal of its own
+
+**The program believes that a person sits there.** It gets a pseudo terminal, so it asks its questions, draws in color and lets a line be edited as in any terminal. `TerminalProcess` carries the bytes. What they mean, and how a key is written, is for its user to know.
+
+**No thread reads it.** The system keeps what the program wrote until a frame takes it, some 14 KB on Linux and 64 KB on Windows, and holds the program back while that is full. So there is no lock, and no output that piles up in memory. The price is that a flood of text lasts longer than it would with a thread.
+
+**It is asked to stop by closing its terminal,** because a shell that a person types into ignores SIGTERM. The system then tells the program and what runs in front in the terminal: with SIGHUP on Linux, with the close event on Windows. The same happens when this process dies, so there is no signal of the parent's death. There is no job either, which would also end the browser that a login has opened. What a shell started in the background is the shell's to end.
+
+**The program's own end counts, and not the terminal's.** Something that the program left behind can hold the terminal open forever. So `takeOutput()` asks the system whether the program has exited, and then gives what the terminal still holds.
+
+**On Windows a thread closes the console,** because before Windows 11 24H2 that call returns only once the console has ended. The console first draws what is left, and may wait forever for a reader that has gone. So `takeOutput()` reads it meanwhile, and after `stop()` a second thread does, which drops it. The calls of such a console came with Windows 10 1809. They are looked up as the program runs, so a program that links the library starts on an older Windows too, and only `start()` fails there.
+
+**A child process starts through the same code** (`detail/program_start`), so names, arguments, batch files, refusals and inherited handles are alike. On Linux the new process shares this one's memory until its program runs (`vfork`), because to copy the memory of a process that holds gigabytes would take longer than a frame. `posix_spawn` shares it too, but can neither end the program with this process nor hand it a terminal that has no name.
+
 ### A dynamic library's copy
 
 `loadCopy` loads a copy, so that the original can be rebuilt while the program runs.
@@ -125,11 +145,41 @@ When an item throws, the rest of its piece is skipped. The pieces are in the ord
 
 On Linux a library is opened with `RTLD_NOW | RTLD_LOCAL`. A missing symbol then fails at the load, and a library that is loaded again stays apart from the one before.
 
+**What a library needs may lie beside it.** On Linux the library says so itself, with `$ORIGIN` as its search path. On Windows the program decides, so `load` asks for the library's own folder, the program's and the system's. It leaves out `PATH`, because a library that is found there on one machine is missing on the next. Windows then says only that something is missing. So `load` reads the list of what each library needs, beginning with the one that did not load, and names the first that is in none of these folders.
+
+### A connection on this computer
+
+A `LocalListener` is a socket on 127.0.0.1, on a port that the system chooses. Windows and Linux both have it, and a program in any language can call it. Nothing from outside the computer reaches it.
+
+**Every program on this computer does reach it,** whichever user runs it, and so does a page that is open in a browser. That is why a caller must say a word, as its first line. A listener's owner makes the word up anew each time, and puts it with the port in a file that only its user can read. A browser's first line is that of a web request, so it is hung up on.
+
+**A caller that says nothing is hung up on after five seconds.** Up to four such callers are held at once and the next ones wait in the system's queue, so nobody can use up the files that this process may have open.
+
+**Nothing waits.** `send` hands the system what it takes, and `receive` goes on with the rest each time it is called. A line that comes in has a limit, given by the caller, because a sender that never ends its line would otherwise fill the memory.
+
 ### A file's claim
 
 A `FileLock` is a lock that the system holds, `flock` on Linux and `LockFileEx` on Windows, and not a mark in the file. That is how the claim ends with its process, even in a crash. A claim that waits blocks in that call, so the system wakes it when the holder lets go, and it looks at nothing meanwhile.
 
 A Windows lock is mandatory: it blocks the reads and writes of every other handle, even in the same process. A claimed log could then not be written. So the lock is on one byte that lies past the end of any real file.
+
+### A file's flush
+
+`flushToDisk` calls `fsync` on Linux and `FlushFileBuffers` on Windows. It opens the file by its path, which is enough: the system then writes all that it has of the file in memory, whichever handle that came from. Nobody can say beforehand how long that takes, because the disk may first have other writes to finish.
+
+A program that renames a new file over an old one, and needs one of the two after a power cut, flushes the new one before the rename. Otherwise the disk may hold the new name before the new file's data, and a power cut in between can leave an empty file. A program that cannot wait may rename first and flush on another thread. That makes the time in which a cut can hurt short, and does not end it.
+
+### A file's replacement
+
+A rename puts a new file in an old one's place in one step, and on Linux nobody who has the old one open is in its way. On Windows everybody is, so `replaceFile` does more there.
+
+- **It finds out what is in the way.** Windows gives one answer, "access denied", for a folder, for a read-only file and for a file that is open. Only the last one passes, so only then is the rename tried again. Opening the target for its deletion tells which it is.
+- **It replaces a file that is open,** if everyone who has it open lets it be deleted. The plain rename cannot do that, but a rename by the rules of POSIX can (`FILE_RENAME_FLAG_POSIX_SEMANTICS`), on a file system that knows it. `flushToDisk` opens a file so, and is therefore not in the way of the next write there.
+- **It looks again** for the rest, as Windows tells nobody when a file is closed.
+
+### A file's removal
+
+On Linux a deleted file loses its name at once, and whoever has it open goes on reading it. On Windows the name can stay until the last of them has closed the file, and nothing new can get that name before. `flushToDisk` has a file open for a moment, so a file that was just saved could still be seen after its deletion. `removeFile` deletes it by the rules of POSIX (`FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`), which frees the name at once. A file system that does not know them deletes the file in the old way.
 
 ### This process
 
@@ -151,7 +201,7 @@ When a console closes, Windows ends the process as soon as its handler returns. 
 
 **When more than one thread crashes,** the first one writes the report. The others wait in their handlers, so that they neither end the process early nor write over the report. They wait while the report goes on: the reporting thread counts its steps, which are the log written out, each piece of the report and each callback of the minidump. When no step comes for as long as vkmLog waits for the slowest disk (`Log::CRASH_WAIT`), the others go on, because the report may be stuck on a loader lock that their own crash holds. A crash inside the report comes back on the reporting thread, which writes no second report. On Linux there is one exception. The system holds back the signal that is being handled, so a crash inside the report that raises the same signal ends the process at once.
 
-**A stack overflow** needs stack of its own to be reported on. The thread that called `reportCrashes` and each of the pool's workers keep 64 KiB for it (`CrashStack`), and no other thread does. On Windows the minidump is written on it too, and the test of an overflow checks that the minidump is whole. On Linux the kernel first puts the processor's registers there, so what it needs for them comes on top, and a test checks that a report fits. AddressSanitizer makes every frame on it larger, and writes its own report on it after this one.
+**A stack overflow** needs stack of its own to be reported on. The thread that called `reportCrashes` and each of the pool's workers keep 64 KiB for it (`CrashStack`), and no other thread does. On Windows the minidump is written on it too, and the test of an overflow checks that the minidump is whole. On Linux the kernel first puts the processor's registers there, so what it needs for them comes on top. AddressSanitizer makes every frame on it larger, and writes its own report on it after this one.
 
 **On Linux:**
 

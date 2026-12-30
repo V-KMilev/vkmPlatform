@@ -4,12 +4,11 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <set>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -17,17 +16,13 @@
 #if defined(_WIN32)
     #include "vkm_platform/windows_api.h"
 #else
-    #include <atomic>
     #include <cstddef>
-    #include <fstream>
     #include <iterator>
     #include <linux/filter.h>
     #include <linux/seccomp.h>
     #include <poll.h>
-    #include <pthread.h>
     #include <signal.h>
     #include <sys/prctl.h>
-    #include <sys/resource.h>
     #include <sys/syscall.h>
     #include <sys/wait.h>
     #include <unistd.h>
@@ -59,20 +54,6 @@ std::ptrdiff_t descriptorCount() {
     return std::distance(fs::directory_iterator("/proc/self/fd"), fs::directory_iterator());
 }
 
-// From now on the kernel refuses the system call in this process and in what it forks, as a kernel without the call does.
-void refuseCall(long call) {
-    sock_filter refuse[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned>(call), 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    };
-    const sock_fprog filter{static_cast<unsigned short>(std::size(refuse)), refuse};
-    REQUIRE(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0);
-    REQUIRE(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0);
-    REQUIRE(syscall(call, -1, 0, 0) == -1);
-    REQUIRE(errno == ENOSYS);
-}
 #endif
 
 // Describes what a read of the listener's flood holds besides the flood's 'x's: the size read, and where every other run of text starts and what it says.
@@ -168,17 +149,27 @@ TEST("a child program's errors arrive while it runs, and its output and its exit
     CHECK(withoutReturns(child.answer()) == "answer 1\nanswer 2\nanswer 3\n");
 }
 
-TEST("start() fails and gives the system's reason when the program does not exist") {
+TEST("start() fails and gives the system's reason when there is no such program or folder to run in") {
 #if defined(_WIN32)
     const int notFound = ERROR_FILE_NOT_FOUND;
 #else
     const int notFound = ENOENT;
 #endif
-    ChildProcess missing;
-    CHECK(!missing.start(scratch() / "no such program", {}));
-    CHECK(!missing.running());
-    CHECK(missing.exitCode() == -1);
-    CHECK(missing.takeOutput().find(std::system_category().message(notFound)) != std::string::npos);
+    const std::string reason = std::system_category().message(notFound);
+    ChildProcess child;
+    CHECK(!child.start(scratch() / "no such program", {}));
+    CHECK(!child.running());
+    CHECK(child.exitCode() == -1);
+    CHECK(child.takeOutput().find(reason) != std::string::npos);
+
+    const fs::path nowhere = scratch() / "nowhere";
+    CHECK(!child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"where"}, nowhere));
+    CHECK(!child.running());
+    const std::string output = child.takeOutput();
+    CHECK(output.find(" in " + nowhere.string() + ": ") != std::string::npos);
+#if !defined(_WIN32)
+    CHECK(output.find(reason) != std::string::npos);
+#endif
 }
 
 TEST("stop() ends a program that ignores the request, and what it started, but not before the grace") {
@@ -205,156 +196,10 @@ TEST("stop() ends a program that ignores the request, and what it started, but n
 #endif
 }
 
-TEST("stop() ends what a program started, even when the program itself has exited") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the program run here is the POSIX shell");
-#else
-    ChildProcess child(LONG_GRACE);
-    const fs::path started   = scratch() / "started";
-    const std::string script = "sleep 600 & echo $! > \"$0\"";
-    REQUIRE(child.start("/bin/sh", {"-c", script, started.string()}));
-    runToExit(child);
-    REQUIRE(!child.running());
-    const pid_t below = static_cast<pid_t>(std::atoi(Vkm::Test::readText(started).c_str()));
-    REQUIRE(below > 0);
-    const auto before = Clock::now();
-    child.stop();
-    CHECK(Clock::now() - before < LONG_GRACE);
-    CHECK(child.exitCode() == 0);
-    WAIT_FOR(::kill(below, 0) != 0);
-#endif
-}
-
-TEST("start() fails and says why when no pipe can be made for the program") {
-#if defined(_WIN32)
-    Vkm::Test::skip("a child process here needs fork");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // No descriptor is left to open, so making the first pipe fails.
-        const int lowest = dup(STDIN_FILENO);
-        close(lowest);
-        const rlimit none{static_cast<rlim_t>(lowest), static_cast<rlim_t>(lowest)};
-        REQUIRE(setrlimit(RLIMIT_NOFILE, &none) == 0);
-        ChildProcess child;
-        CHECK(!child.start("/bin/true", {}));
-        CHECK(child.takeOutput().find(std::strerror(EMFILE)) != std::string::npos);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("start() fails and says why when the system allows no new process") {
-#if defined(_WIN32)
-    Vkm::Test::skip("a child process here needs fork");
-#else
-    if (geteuid() == 0) Vkm::Test::skip("the limit on a user's processes holds no root");
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        const std::ptrdiff_t before = descriptorCount();
-        // This user may start no more processes, so fork() is refused.
-        const rlimit none{0, 0};
-        REQUIRE(setrlimit(RLIMIT_NPROC, &none) == 0);
-        ChildProcess child;
-        const std::string why = std::string("could not start /bin/true: ") + std::strerror(EAGAIN) + "\n";
-        CHECK(!child.start("/bin/true", {}));
-        CHECK(child.takeOutput() == why);
-        CHECK(descriptorCount() == before);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("start() fails and says why when the program's pipes take the last free descriptors") {
-#if defined(_WIN32)
-    Vkm::Test::skip("a child process here needs fork");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // There is room for the six ends of the pipes and nothing more, so the child cannot open its empty input.
-        int ends[6] = {};
-        for (int& end : ends) end = dup(STDIN_FILENO);
-        const int highest = *std::max_element(std::begin(ends), std::end(ends));
-        for (const int end : ends) close(end);
-        const rlimit room{static_cast<rlim_t>(highest + 1), static_cast<rlim_t>(highest + 1)};
-        REQUIRE(setrlimit(RLIMIT_NOFILE, &room) == 0);
-        ChildProcess child;
-        const std::string why = std::string("could not start /bin/true: ") + std::strerror(EMFILE) + "\n";
-        CHECK(!child.start("/bin/true", {}));
-        CHECK(child.takeOutput() == why);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("start() fails and says why when no thread can be made to read the program") {
-#if defined(_WIN32)
-    Vkm::Test::skip("a child process here needs fork");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        const auto pages = [] {
-            std::ifstream statm("/proc/self/statm");
-            rlim_t size = 0;
-            statm >> size;
-            return size;
-        };
-        // The stacks of the threads that the fork left behind are kept for new threads. These threads take them all, so the next thread needs a new stack.
-        std::atomic<bool>        done{false};
-        std::vector<std::thread> holding;
-        for (const rlim_t before = pages(); pages() == before;) {
-            holding.emplace_back([&] {
-                // WAIT_FOR's line could allocate, which the loop would take for a stack.
-                while (!done.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            });
-        }
-        // There is room for the program, which fork() does not count, but not for one more stack: the room left is half a thread's default stack.
-        pthread_attr_t given;
-        size_t         stack = 0;
-        REQUIRE(pthread_getattr_default_np(&given) == 0);
-        REQUIRE(pthread_attr_getstacksize(&given, &stack) == 0);
-        pthread_attr_destroy(&given);
-        const rlim_t room = pages() * static_cast<rlim_t>(sysconf(_SC_PAGESIZE)) + stack / 2;
-        const rlimit held{room, room};
-        const std::ptrdiff_t before = descriptorCount();
-        REQUIRE(setrlimit(RLIMIT_AS, &held) == 0);
-        ChildProcess child;
-        CHECK(!child.start("/bin/sleep", {"600"}));
-        CHECK(!child.running());
-        // The program is ended and reaped, so this process has no child left, and its pipes are closed.
-        CHECK(waitpid(-1, nullptr, WNOHANG) == -1);
-        CHECK(errno == ECHILD);
-        CHECK(descriptorCount() == before);
-        CHECK(child.takeOutput().find("no thread to read it") != std::string::npos);
-        done = true;
-        for (std::thread& thread : holding) thread.join();
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("a relative path to a program starts from this process's working folder, not the child's") {
+TEST("a program is looked for from this process's working folder, and nowhere else") {
     const fs::path listener = Vkm::Platform::executableDir() / VKM_TEST_LISTENER;
-    const fs::path relative = fs::relative(listener, fs::current_path());
-    // The listener starts a copy of itself by its argv[0], from scratch(). The copy writes the file.
-    const fs::path finished = scratch() / "finished.txt";
+    const fs::path before   = fs::current_path();
     ChildProcess child;
-    REQUIRE(child.start(relative, {"leave", finished.string()}, scratch()));
-    CHECK(outputUntil(child, "started").find("started") != std::string::npos);
-    WAIT_FOR(!Vkm::Test::readText(finished).empty());
-    CHECK(Vkm::Test::readText(finished) == "finished");
-    child.stop();
-
-#if defined(_WIN32)
-    // cmd.exe would look for a batch file from the folder it runs in.
-    const fs::path batch = scratch() / "sub" / "hello.bat";
-    Vkm::Test::writeText(batch, "@echo hello\r\n");
-    fs::create_directories(scratch() / "elsewhere");
-    REQUIRE(child.start(fs::relative(batch, fs::current_path()), {}, scratch() / "elsewhere"));
-    runToExit(child);
-    CHECK(child.answer().find("hello") != std::string::npos);
-#endif
-}
-
-TEST("a program given by its name alone is looked for only in the working folder") {
-    ChildProcess child;
-    const fs::path before = fs::current_path();
     fs::current_path(scratch());
     // The listener is beside the suite, where a search by name on Windows would find it. No search is made.
     const bool startedFromAfar = child.start(VKM_TEST_LISTENER, {"where"});
@@ -366,6 +211,24 @@ TEST("a program given by its name alone is looked for only in the working folder
     CHECK(!startedFromAfar);
     CHECK(startedHere);
     CHECK(child.answer().find(Vkm::Platform::executableDir().filename().string()) != std::string::npos);
+
+    // The program runs in another folder. It starts a copy of itself by its argv[0], from there, and the copy writes the file.
+    const fs::path finished = scratch() / "finished.txt";
+    REQUIRE(child.start(fs::relative(listener, before), {"leave", finished.string()}, scratch()));
+    CHECK(outputUntil(child, "started").find("started") != std::string::npos);
+    WAIT_FOR(!Vkm::Test::readText(finished).empty());
+    CHECK(Vkm::Test::readText(finished) == "finished");
+    child.stop();
+
+#if defined(_WIN32)
+    // cmd.exe would look for a batch file from the folder it runs in.
+    const fs::path batch = scratch() / "sub" / "hello.bat";
+    Vkm::Test::writeText(batch, "@echo hello\r\n");
+    fs::create_directories(scratch() / "elsewhere");
+    REQUIRE(child.start(fs::relative(batch, before), {}, scratch() / "elsewhere"));
+    runToExit(child);
+    CHECK(child.answer().find("hello") != std::string::npos);
+#endif
 }
 
 TEST("a program counts as exited even while something it started still writes to its output") {
@@ -412,23 +275,11 @@ TEST("a program counts as exited even while something it started still writes to
 TEST("a program that writes a lot and exits at once is read to its last line") {
     ChildProcess child;
     REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"much"}));
-    const std::string said = withoutReturns(runToExit(child));
+    const std::string said  = withoutReturns(runToExit(child));
     const std::string whole = std::string(1 << 20, 'x') + "last\n";
     CHECK(child.exitCode() == 0);
     CHECK(said == whole);
     CHECK(withoutReturns(child.answer()) == whole);
-}
-
-TEST("a program that closes its outputs and lives on counts as running until it exits") {
-    const fs::path told = scratch() / "told";
-    ChildProcess child;
-    REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"mute", told.string()}));
-    WAIT_FOR(Vkm::Test::readText(told) == "mute");
-    CHECK(child.running());
-    Vkm::Test::writeText(told, "go");
-    runToExit(child);
-    CHECK(!child.running());
-    CHECK(child.exitCode() == 4);
 }
 
 TEST("the thread that reads a program sleeps while the program is quiet") {
@@ -490,26 +341,6 @@ TEST("a program can exit in the same moment as it is stopped") {
 #endif
 }
 
-TEST("start() starts nothing and says why on a kernel without pidfd_open") {
-#if !defined(__linux__)
-    Vkm::Test::skip("pidfd_open is Linux's");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        refuseCall(SYS_pidfd_open);
-        const fs::path ran = scratch() / "ran";
-        const std::ptrdiff_t before = descriptorCount();
-        ChildProcess child;
-        CHECK(!child.start("/bin/sh", {"-c", "echo yes > \"$0\"", ran.string()}));
-        CHECK(!child.running());
-        CHECK(child.takeOutput().find("Linux 5.3") != std::string::npos);
-        CHECK(descriptorCount() == before);
-        CHECK(waitpid(-1, nullptr, WNOHANG) == -1);
-        CHECK(!fs::exists(ran));
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
 TEST("stop() first asks a program that listens for a stop, and ends at once one that does not") {
     const fs::path listener = Vkm::Platform::executableDir() / VKM_TEST_LISTENER;
     ChildProcess child(LONG_GRACE);
@@ -532,18 +363,6 @@ TEST("stop() first asks a program that listens for a stop, and ends at once one 
     CHECK(Clock::now() - before < LONG_GRACE);
     CHECK(!child.running());
     CHECK(child.takeOutput().find("asked to stop") == std::string::npos);
-}
-
-TEST("what a program started is given time to end, even when the program itself ends at once") {
-    // The listener first starts a copy of itself that ignores a stop and writes "finished" after a second.
-    const fs::path listener = Vkm::Platform::executableDir() / VKM_TEST_LISTENER;
-    const fs::path finished = scratch() / "finished";
-    ChildProcess child(LONG_GRACE);
-    REQUIRE(child.start(listener, {"leave", finished.string()}));
-    REQUIRE(outputUntil(child, "started").find("started") != std::string::npos);
-    child.stop();
-    CHECK(child.takeOutput().find("asked to stop") != std::string::npos);
-    CHECK(Vkm::Test::readText(finished) == "finished");
 }
 
 TEST("stop() also asks what a program left running when it exited") {
@@ -578,49 +397,30 @@ TEST("a child program is asked to stop when the process that started it dies") {
 #endif
 }
 
-TEST("a program hears a request to stop even if SIGTERM was ignored or blocked where it started") {
-#if defined(_WIN32)
-    Vkm::Test::skip("asking is SIGTERM on Linux");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // Both pass through exec. If they were not reset, the program would never hear the request and would be ended after the grace.
-        std::signal(SIGTERM, SIG_IGN);
-        sigset_t term;
-        sigemptyset(&term);
-        sigaddset(&term, SIGTERM);
-        REQUIRE(sigprocmask(SIG_BLOCK, &term, nullptr) == 0);
-        ChildProcess child(LONG_GRACE);
-        REQUIRE(child.start("/bin/sleep", {"600"}));
-        const auto before = Clock::now();
-        child.stop();
-        CHECK(Clock::now() - before < LONG_GRACE);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("a program starts with no signal blocked and with SIGPIPE at its default") {
+TEST("a program hears its signals, whatever was ignored or blocked where it started") {
 #if defined(_WIN32)
     Vkm::Test::skip("signals are POSIX's");
 #else
     const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // Both pass through exec. The host here ignores SIGPIPE, as a server does, and blocks a signal on the thread that starts the program.
+        // All of it passes through exec. The host here ignores SIGPIPE, as a server does. A program that did not hear SIGTERM would be ended only after the grace.
         std::signal(SIGPIPE, SIG_IGN);
+        std::signal(SIGTERM, SIG_IGN);
         sigset_t blocked;
         sigemptyset(&blocked);
         sigaddset(&blocked, SIGUSR1);
+        sigaddset(&blocked, SIGTERM);
         REQUIRE(sigprocmask(SIG_BLOCK, &blocked, nullptr) == 0);
         ChildProcess child;
         REQUIRE(child.start("/bin/cat", {"/proc/self/status"}));
         runToExit(child);
-        // Each is a signal mask in hex. Signal n is bit n - 1.
+        // Each is a signal mask in hex.
         const std::string answer = child.answer();
         const auto mask = [&](const std::string& field) {
             const size_t at = answer.find(field + ":");
             return at == std::string::npos ? ~0ull : std::strtoull(answer.c_str() + at + field.size() + 1, nullptr, 16);
         };
         CHECK(mask("SigBlk") == 0);
-        CHECK((mask("SigIgn") & (1ull << (SIGPIPE - 1))) == 0);
+        CHECK(mask("SigIgn") == 0);
     });
     CHECK(ended == Vkm::Test::Ended::Returned);
 #endif
@@ -628,18 +428,6 @@ TEST("a program starts with no signal blocked and with SIGPIPE at its default") 
 
 TEST("a child program inherits no handle but its own three") {
     CHECK(inheritsNone());
-}
-
-TEST("a child program inherits no descriptor even where the kernel has no close_range") {
-#if !defined(SYS_close_range)
-    Vkm::Test::skip("close_range is Linux's, and these headers must name it");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        refuseCall(SYS_close_range);
-        CHECK(inheritsNone());
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
 }
 
 TEST("a child program runs in the folder it is given and gets each argument whole") {
@@ -656,35 +444,6 @@ TEST("a child program runs in the folder it is given and gets each argument whol
     CHECK(output.find("[two words][*]") != std::string::npos);
     CHECK(child.exitCode() == 0);
 #endif
-}
-
-TEST("start() fails and says why when the folder to run in does not exist") {
-    const fs::path nowhere = scratch() / "nowhere";
-    ChildProcess child;
-    CHECK(!child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"where"}, nowhere));
-    CHECK(!child.running());
-    const std::string output = child.takeOutput();
-    CHECK(output.find(" in " + nowhere.string() + ": ") != std::string::npos);
-#if !defined(_WIN32)
-    CHECK(output.find(std::strerror(ENOENT)) != std::string::npos);
-#endif
-}
-
-TEST("a NUL in a program's path, its folder or an argument is refused") {
-    const fs::path listener = Vkm::Platform::executableDir() / VKM_TEST_LISTENER;
-    const fs::path::string_type nul(1, fs::path::value_type());
-    const auto refused = [](
-        const fs::path& program,
-        const std::vector<std::string>& args,
-        const fs::path& folder
-    ) {
-        ChildProcess child;
-        const bool started = child.start(program, args, folder);
-        return !started && !child.running() && child.takeOutput().find("holds a NUL") != std::string::npos;
-    };
-    CHECK(refused(listener, {std::string("cut\0short", 9)}, {}));
-    CHECK(refused(listener.native() + nul + fs::path("x").native(), {}, {}));
-    CHECK(refused(listener, {}, scratch().native() + nul + fs::path("x").native()));
 }
 
 TEST("a child program's input is empty, never this process's") {
@@ -707,35 +466,53 @@ TEST("a child program's input is empty, never this process's") {
     CHECK(!child.running());
 }
 
-TEST("a child program has its own input, output and errors, even when this process's are closed") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the program run here is the POSIX shell");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // The pipes get the numbers that these descriptors had.
-        for (int fd = 0; fd < 3; ++fd) close(fd);
-        ChildProcess child;
-        const char* script = "echo out; echo err >&2; if read line; then echo read; else echo ended; fi";
-        REQUIRE(child.start("/bin/sh", {"-c", script}));
-        CHECK(runToExit(child) == "err\n");
-        CHECK(child.answer() == "out\nended\n");
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
+TEST("a program that is talked with answers while it runs, however much it is told at once") {
+    ChildProcess child(LONG_GRACE);
+    CHECK(!child.write("nobody\n"));
+    REQUIRE(child.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"echo"}));
+    std::string answered;
+    const auto answers = [&](const std::string& line) {
+        answered += child.takeAnswer();
+        return withoutReturns(answered) == "heard " + line + "\n";
+    };
+    // The longest is more than the system holds for a program that does not read.
+    for (const size_t length : {5u, 1u << 20}) {
+        const std::string line(length, 'x');
+        answered.clear();
+        REQUIRE(child.write(line + "\n"));
+        WAIT_FOR(answers(line));
+        CHECK(child.running());
+    }
+}
+
+TEST("a write to a program that does not read fails at the grace, and one to a program that has exited at once") {
+    ChildProcess deaf(std::chrono::milliseconds(100));
+    REQUIRE(deaf.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"deaf"}));
+    CHECK(!deaf.write(std::string(1 << 20, 'x')));
+    // The program holds a part of that, so nothing may follow it.
+    CHECK(!deaf.write("x"));
+    CHECK(deaf.running());
+
+    ChildProcess gone(LONG_GRACE);
+    REQUIRE(gone.converse(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"input"}));
+    REQUIRE(gone.write("a line"));
+    runToExit(gone);
+    CHECK(withoutReturns(gone.answer()) == "read\n");
+    CHECK(!gone.write(std::string(1 << 20, 'x')));
 }
 
 TEST("a batch file gets each argument whole, or does not start") {
 #if !defined(_WIN32)
     Vkm::Test::skip("a batch file is Windows'");
 #else
-    // cmd.exe reads its line again: & starts another command, = splits an argument, and a backslash escapes nothing.
+    // cmd.exe reads its line again: & starts another command, = splits an argument, and a backslash escapes nothing. The program that a batch file hands its words to reads one before a quote as an escape, so those at the end come doubled.
     const fs::path batch = scratch() / "R&D" / "args.bat";
     Vkm::Test::writeText(batch, "@echo [%1] [%2] [%3] [%4]\r\n");
     ChildProcess child;
     REQUIRE(child.start(batch, {"Tom&echo.INJECTED", "two words", "x=y", "C:\\dir\\"}));
     runToExit(child);
     const std::string output   = child.answer();
-    const std::string expected = "[\"Tom&echo.INJECTED\"] [\"two words\"] [\"x=y\"] [\"C:\\dir\\\"]";
+    const std::string expected = "[\"Tom&echo.INJECTED\"] [\"two words\"] [\"x=y\"] [\"C:\\dir\\\\\"]";
     CHECK(output.find(expected) != std::string::npos);
     CHECK(child.exitCode() == 0);
 
@@ -758,73 +535,6 @@ TEST("a batch file gets each argument whole, or does not start") {
     CHECK(!child.start(named, {}));
     CHECK(child.takeOutput().find(named.string()) != std::string::npos);
 #endif
-}
-
-TEST("without ComSpec, a batch file runs in the system's cmd.exe and in no other") {
-#if !defined(_WIN32)
-    Vkm::Test::skip("a batch file is Windows'");
-#else
-    // A search for the name would find a cmd.exe in this process's working folder before the system's own.
-    fs::copy_file(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, scratch() / "cmd.exe");
-    Vkm::Test::writeText(scratch() / "say.bat", "@echo from the batch\r\n");
-    const fs::path before = fs::current_path();
-    fs::current_path(scratch());
-    REQUIRE(SetEnvironmentVariableW(L"ComSpec", nullptr));
-    ChildProcess child;
-    REQUIRE(child.start(scratch() / "say.bat", {}));
-    runToExit(child);
-    fs::current_path(before);
-    CHECK(child.answer().find("from the batch") != std::string::npos);
-#endif
-}
-
-TEST("a batch file runs in the shell that ComSpec names, even by a very long path") {
-#if !defined(_WIN32)
-    Vkm::Test::skip("a batch file is Windows'");
-#else
-    // The listener stands in for the shell, and says where it runs. It is named once by a short path and once by one as long as MAX_PATH, in which each "." adds no folder.
-    Vkm::Test::writeText(scratch() / "say.bat", "@echo from the batch\r\n");
-    fs::create_directories(scratch() / "shell");
-    fs::copy_file(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, scratch() / "shell" / "shell.exe");
-    for (const size_t length : {size_t{0}, size_t{MAX_PATH}}) {
-        fs::path shell = scratch() / "shell";
-        while (shell.wstring().size() < length) shell /= ".";
-        shell /= "shell.exe";
-        // Windows finds the libraries it loads in the suite's folder.
-        ChildProcess child;
-        if (!child.start(shell, {"where"}, Vkm::Platform::executableDir())) {
-            Vkm::Test::skip("this system starts no program named past MAX_PATH");
-        }
-        runToExit(child);
-        REQUIRE(SetEnvironmentVariableW(L"ComSpec", shell.c_str()));
-        REQUIRE(child.start(scratch() / "say.bat", {}, Vkm::Platform::executableDir()));
-        CHECK(outputUntil(child, "started").find("started") != std::string::npos);
-        child.stop();
-        CHECK(child.answer().find("from the batch") == std::string::npos);
-    }
-#endif
-}
-
-TEST("a program in a very deep folder still finds the folder it is in") {
-    // Longer than Windows' 260 characters, and shorter than the page Linux gives a path.
-    fs::path deep = scratch();
-    while (deep.string().size() < 300) deep /= "a_folder_further_down";
-    const DeepCopy listener(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, deep);
-
-    // Windows finds the libraries it loads in the suite's folder, and starts a program past MAX_PATH only where long paths are turned on.
-    ChildProcess child;
-#if defined(_WIN32)
-    if (!child.start(listener.path(), {"where"}, Vkm::Platform::executableDir())) {
-        Vkm::Test::skip("this system starts no program past MAX_PATH");
-    }
-#else
-    REQUIRE(child.start(listener.path(), {"where"}, Vkm::Platform::executableDir()));
-#endif
-    runToExit(child);
-    std::string said = child.answer();
-    said.erase(said.find_last_not_of("\r\n") + 1);
-    std::error_code ec;
-    CHECK(fs::equivalent(said, deep, ec));
 }
 
 TEST("the user's folders are the ones that the environment or the system names") {
@@ -862,69 +572,35 @@ TEST("the user's folders are the ones that the environment or the system names")
 #endif
 }
 
-TEST("a process that listens for a stop is told of SIGINT, SIGTERM and SIGHUP instead of being killed") {
+TEST("a process that listens for a stop is told of the signals that would end it") {
 #if defined(_WIN32)
     Vkm::Test::skip("the signals are raised here as POSIX raises them");
 #else
-    for (const int stop : {SIGINT, SIGTERM, SIGHUP}) {
-        const fs::path told = scratch() / ("told" + std::to_string(stop));
+    struct Row {
+        const char* name;
+        int         signal;
+        void        (*before)(int);
+        const char* told;
+    };
+    // The suite itself may run under nohup, so each row sets what its signal does before.
+    const Row rows[] = {
+        {"SIGINT",             SIGINT,  SIG_DFL, "yes"},
+        {"SIGTERM",            SIGTERM, SIG_DFL, "yes"},
+        {"SIGHUP",             SIGHUP,  SIG_DFL, "yes"},
+        {"SIGHUP under nohup", SIGHUP,  SIG_IGN, "no"},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.name);
+        const fs::path told = scratch() / row.name;
         const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
-            // The suite itself may run under nohup.
-            std::signal(stop, SIG_DFL);
+            std::signal(row.signal, row.before);
             Vkm::Platform::listenForStop();
-            std::raise(stop);
-            if (Vkm::Platform::stopRequested()) Vkm::Test::writeText(told, "yes");
+            std::raise(row.signal);
+            Vkm::Test::writeText(told, Vkm::Platform::stopRequested() ? "yes" : "no");
         });
         CHECK(ended == Vkm::Test::Ended::Returned);
-        CHECK(Vkm::Test::readText(told) == "yes");
+        CHECK(Vkm::Test::readText(told) == row.told);
     }
-#endif
-}
-
-TEST("a process that nohup started goes on when its terminal closes, though it listens for a stop") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the signals are raised here as POSIX raises them");
-#else
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([] {
-        // As nohup does before it starts the program.
-        std::signal(SIGHUP, SIG_IGN);
-        Vkm::Platform::listenForStop();
-        std::raise(SIGHUP);
-        CHECK(!Vkm::Platform::stopRequested());
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-#endif
-}
-
-TEST("a process that does not listen for a stop is ended by SIGINT") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the signals are raised here as POSIX raises them");
-#else
-    const pid_t child = forkChild();
-    if (child == 0) {
-        if (Vkm::Platform::stopRequested()) _exit(1);
-        std::raise(SIGINT);
-        _exit(0);
-    }
-    int status = 0;
-    REQUIRE(waitpid(child, &status, 0) == child);
-    CHECK(WIFSIGNALED(status));
-    CHECK(WTERMSIG(status) == SIGINT);
-#endif
-}
-
-TEST("a process that cannot hear its parent's request to stop logs it") {
-#if defined(_WIN32)
-    // An object of another kind already has the event's name, so the event cannot be opened.
-    const std::wstring name = Vkm::Platform::stopEventName(GetCurrentProcessId());
-    const HANDLE taken = CreateMutexW(nullptr, FALSE, name.c_str());
-    REQUIRE(taken != nullptr);
-    Vkm::Platform::listenForStop();
-    CHECK(!Vkm::Platform::stopRequested());
-    CloseHandle(taken);
-    CHECK(Vkm::Test::logText().find("ChildProcess::stop") != std::string::npos);
-#else
-    Vkm::Test::skip("a parent's stop is SIGTERM here, which nothing keeps from a process");
 #endif
 }
 

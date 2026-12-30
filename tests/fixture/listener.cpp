@@ -2,7 +2,7 @@
 //
 // Without a mode it says "started", checks every 10 ms whether it should stop, says so when it is asked and exits with 0. Otherwise it ends by itself after two minutes, with 5. Four modes change that:
 //
-// - "claim" and a file: first claims the file, and holds the claim until it ends.
+// - "claim" and a file: first claims the file, and never checks for a stop.
 // - "deaf" never checks for a stop.
 // - "leave" and a file: first starts a copy of itself in mode "late" that ignores a stop.
 // - "load" and a library: first loads a copy of the library, and never checks for a stop.
@@ -19,8 +19,10 @@
 // - "hand" and a file: starts a copy of itself in mode "heed", and exits once the copy listens for a stop.
 // - "heed" and a file: writes "listening" into the file once it listens for a stop, and "asked" when it is asked.
 // - "input": answers whether its input ended at once ("ended"), gave it something ("read") or could not be read ("failed").
+// - "echo": answers each line of its input with "heard " and the line, until its input ends.
+// - "terminal": answers whether its input and both outputs are a terminal, then the terminal's size, now and each time it has another. Then it does what each line of its input says: "tell" and a variable answers its value, "wait" and a file waits for the file, "flood" and a file answers the numbers from 10000 to 39999 and then makes the file, "keep" and a file writes the other lines into it, "open" and a file starts a copy of itself in mode "late" outside of the terminal, as a browser would be, and "end" answers "last words" and exits with 4. Any other line is answered as in "echo".
 // - "fail": tells the person running it that it stops, and exits with 3.
-// - "own": makes an object of its thread's own, which answers "destroyed" as the program ends.
+// - "own": a thread makes the objects "a", "b" and one that makes "c" as it is destroyed, and then the main thread makes "m". Each answers its name as it is destroyed.
 //
 // Four modes crash, after reportCrashes() with the folder they are given:
 //
@@ -31,13 +33,16 @@
 //
 // With "handed" last, "crash" and "abort" first install a handler of their own, which answers "handed on" and ends the process.
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -51,6 +56,7 @@
     #include <ctime>
     #include <linux/futex.h>
     #include <poll.h>
+    #include <sys/ioctl.h>
     #include <sys/syscall.h>
     #include <unistd.h>
 #endif
@@ -63,23 +69,26 @@
 
 namespace {
 
-void startCopy(char* self, const char* mode, char* file) {
+void startCopy(char* self, const char* mode, const char* file, bool outside = false) {
 #if defined(_WIN32)
     std::string line = std::string("\"") + self + "\" " + mode;
     if (file) line += std::string(" \"") + file + "\"";
     STARTUPINFOA startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION info{};
-    if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info)) {
+    if (CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, outside ? DETACHED_PROCESS : 0, nullptr, nullptr, &startup, &info)) {
         CloseHandle(info.hThread);
         CloseHandle(info.hProcess);
     }
 #else
-    char* args[] = {self, const_cast<char*>(mode), file, nullptr};
-    if (fork() == 0) {
+    char* args[]     = {self, const_cast<char*>(mode), const_cast<char*>(file), nullptr};
+    const pid_t copy = fork();
+    if (copy == 0) {
+        if (outside) setsid();
         execv(self, args);
         _exit(127);
     }
+    while (outside && getsid(copy) != copy) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 #endif
 }
 
@@ -99,9 +108,117 @@ void sayWhole(bool answer, const char* said) {
 #endif
 }
 
-struct Own {
-    ~Own() { sayWhole(true, "destroyed\n"); }
+std::string terminalSize() {
+#if defined(_WIN32)
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) return "no size";
+    return std::to_string(info.srWindow.Right - info.srWindow.Left + 1) + "x" + std::to_string(info.srWindow.Bottom - info.srWindow.Top + 1);
+#else
+    winsize size{};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) != 0) return "no size";
+    return std::to_string(size.ws_col) + "x" + std::to_string(size.ws_row);
+#endif
+}
+
+bool allAreTerminals() {
+#if defined(_WIN32)
+    DWORD mode = 0;
+    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode)
+        && GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode)
+        && GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode);
+#else
+    return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && isatty(STDERR_FILENO);
+#endif
+}
+
+#if defined(_WIN32)
+// Wine gives a program in a pseudo console no standard handles, so the program opens the console's.
+void openConsoleOnWine() {
+    if (!GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return;
+    const auto console = [](const wchar_t* name) {
+        return CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    };
+    SetStdHandle(STD_INPUT_HANDLE, console(L"CONIN$"));
+    SetStdHandle(STD_OUTPUT_HANDLE, console(L"CONOUT$"));
+    SetStdHandle(STD_ERROR_HANDLE, console(L"CONOUT$"));
+    static_cast<void>(std::freopen("CONIN$", "r", stdin));
+}
+
+// What a program says as its console closes has to be drawn by a console that is ending.
+BOOL WINAPI sayClosing(DWORD event) {
+    if (event == CTRL_CLOSE_EVENT) sayWhole(true, "closing\n");
+    return FALSE;
+}
+#endif
+
+int inTerminal(char* self) {
+#if defined(_WIN32)
+    openConsoleOnWine();
+    SetConsoleCtrlHandler(sayClosing, TRUE);
+#endif
+    sayWhole(true, allAreTerminals() ? "in a terminal\n" : "in no terminal\n");
+    std::thread([] {
+        for (std::string said;; std::this_thread::sleep_for(std::chrono::milliseconds(5))) {
+            const std::string size = terminalSize();
+            if (size == said) continue;
+            said = size;
+            sayWhole(true, ("size " + size + "\n").c_str());
+        }
+    }).detach();
+    std::string heard;
+    for (std::string line; std::getline(std::cin, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string order = line.substr(0, line.find(' '));
+        const std::string about = order == line ? "" : line.substr(order.size() + 1);
+        if (order == "end") break;
+        if (order == "tell") {
+            const char* value = std::getenv(about.c_str());
+            sayWhole(true, (about + " is " + (value ? value : "gone") + "\n").c_str());
+        } else if (order == "wait") {
+            while (!std::filesystem::exists(about)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else if (order == "flood") {
+            std::string numbers;
+            for (int number = 10000; number < 40000; ++number) {
+                numbers += std::to_string(number) + "\n";
+                if (number % 1000 != 999) continue;
+                sayWhole(true, numbers.c_str());
+                numbers.clear();
+            }
+            std::ofstream(about) << "written";
+        } else if (order == "keep") {
+            std::ofstream(about, std::ios::binary) << heard;
+        } else if (order == "open") {
+            startCopy(self, "late", about.c_str(), true);
+            sayWhole(true, "it is open\n");
+        } else {
+            heard += line + "\n";
+            sayWhole(true, ("heard " + line + "\n").c_str());
+        }
+    }
+    sayWhole(true, "last words\n");
+    std::_Exit(4);
+}
+
+struct Named {
+    const char* name;
+
+    ~Named() { sayWhole(true, name); }
 };
+
+struct MakesAnother {
+    ~MakesAnother() { thread_local const Named t_another{"c"}; }
+};
+
+#if defined(__MINGW32__) && !defined(__clang__)
+// Only GCC for Windows allocates a thread's own objects. Windows takes back a block of more than a megabyte as soon as it is freed, so a destructor that comes after that ends the program.
+struct Large {
+    std::array<int, (2 << 20) / sizeof(int)> values{};
+
+    ~Large() {
+        if (values.back() != 7) std::_Exit(5);
+    }
+};
+#endif
 
 // This runs while a crash is handled, so it goes past the C library's buffers.
 void sayHandedOn() {
@@ -265,6 +382,11 @@ int main(int argc, char** argv) {
         std::printf("%s\n", read != EOF ? "read" : std::feof(stdin) ? "ended" : "failed");
         return 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "echo") == 0) {
+        for (std::string line; std::getline(std::cin, line);) std::cout << "heard " << line << std::endl;
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "terminal") == 0) return inTerminal(argv[0]);
     if (argc > 2 && std::strcmp(argv[1], "abort") == 0) {
         if (argc > 3 && std::strcmp(argv[3], "handed") == 0) handBefore();
         Vkm::Platform::reportCrashes(argv[2], "The suite's listener, aborting");
@@ -275,7 +397,16 @@ int main(int argc, char** argv) {
         return 3;
     }
     if (argc > 1 && std::strcmp(argv[1], "own") == 0) {
-        thread_local const Own t_own;
+        std::thread([] {
+#if defined(__MINGW32__) && !defined(__clang__)
+            thread_local Large t_large;
+            t_large.values.back() = 7;
+#endif
+            thread_local const Named        t_first{"a"};
+            thread_local const Named        t_second{"b"};
+            thread_local const MakesAnother t_third;
+        }).join();
+        thread_local const Named t_main{"m"};
         return 0;
     }
     if (argc > 2 && std::strcmp(argv[1], "heed") == 0) {
@@ -305,13 +436,14 @@ int main(int argc, char** argv) {
     }
 
     std::optional<Vkm::Platform::FileLock> claim;
-    if (argc > 2 && std::strcmp(argv[1], "claim") == 0 && !claim.emplace(argv[2]).held()) return 6;
+    const bool claims = argc > 2 && std::strcmp(argv[1], "claim") == 0;
+    if (claims && !claim.emplace(argv[2]).held()) return 6;
 
     Vkm::Platform::DynamicLibrary library;
     const bool loads = argc > 2 && std::strcmp(argv[1], "load") == 0;
     if (loads && !library.loadCopy(argv[2])) return 6;
 
-    const bool listens = argc < 2 || (std::strcmp(argv[1], "deaf") != 0 && !loads);
+    const bool listens = argc < 2 || (std::strcmp(argv[1], "deaf") != 0 && !claims && !loads);
     if (listens) Vkm::Platform::listenForStop();
     std::fprintf(stderr, "started\n");
     for (int i = 0; i < 12000; ++i) {

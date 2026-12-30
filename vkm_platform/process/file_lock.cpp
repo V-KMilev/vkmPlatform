@@ -65,11 +65,9 @@ FileLock::FileLock(const std::filesystem::path& path, bool waits) {
         claimed = ::LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &byte);
     }
     if (!claimed) {
-        // ERROR_LOCK_VIOLATION means someone else holds the claim, which is not a failure.
         const DWORD error = ::GetLastError();
-        if (error != ERROR_LOCK_VIOLATION) {
-            LOG_WARNING("Cannot claim '%s' (error %lu)", path.string().c_str(), error);
-        }
+        m_heldElsewhere = error == ERROR_LOCK_VIOLATION;
+        if (!m_heldElsewhere) LOG_WARNING("Cannot claim '%s' (error %lu)", path.string().c_str(), error);
         ::CloseHandle(file);
         return;
     }
@@ -90,7 +88,8 @@ FileLock::FileLock(const std::filesystem::path& path, bool waits) {
     }
     if (claimed != 0) {
         const int error = errno;
-        if (error != EWOULDBLOCK) LOG_WARNING("Cannot claim '%s': %s", path.c_str(), std::strerror(error));
+        m_heldElsewhere = error == EWOULDBLOCK;
+        if (!m_heldElsewhere) LOG_WARNING("Cannot claim '%s': %s", path.c_str(), std::strerror(error));
         ::close(file);
         return;
     }
@@ -104,12 +103,14 @@ FileLock::~FileLock() {
 
 FileLock::FileLock(FileLock && other) noexcept
     : m_handle(std::exchange(other.m_handle, INVALID))
+    , m_heldElsewhere(other.m_heldElsewhere)
 {}
 
 FileLock& FileLock::operator=(FileLock && other) noexcept {
     if (this != &other) {
         release();
-        m_handle = std::exchange(other.m_handle, INVALID);
+        m_handle        = std::exchange(other.m_handle, INVALID);
+        m_heldElsewhere = other.m_heldElsewhere;
     }
     return *this;
 }

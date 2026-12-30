@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28.0)
 
-project(vkm_platform VERSION 1.0.0 LANGUAGES CXX)
+project(vkm_platform VERSION 1.1.0 LANGUAGES CXX)
 
 # An MSVC-style driver is refused too: clang-cl is Clang, but it reads -Wall as every warning there is.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
@@ -55,7 +55,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${CMAKE_DL_LIBS}    # on Linux, dynamic libraries and the modules a crash report names
 )
 
-# winmm gives the frame pacer its 1 ms scheduler tick. shell32, ole32 and uuid find the Documents folder. dbghelp writes a crash's minidump. synchronization lets the pool's workers sleep on a word in memory.
+# winmm gives the frame pacer its 1 ms scheduler tick. shell32, ole32 and uuid find the Documents folder. dbghelp writes a crash's minidump. synchronization lets the pool's workers sleep on a word in memory. ws2_32 is Winsock.
 if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         winmm
@@ -64,6 +64,7 @@ if(WIN32)
         uuid
         dbghelp
         synchronization
+        ws2_32
     )
 endif()
 

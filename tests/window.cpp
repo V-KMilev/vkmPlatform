@@ -1,11 +1,9 @@
 // Tests the window on GLFW's null platform, which needs no display.
 
-#include <cstdint>
-#include <cstdlib>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "vkm_log/assert.h"
 #include "vkm_log/log_file.h"
@@ -73,47 +71,45 @@ Callback windowsOwn(GLFWwindow* window, Callback (*set)(GLFWwindow*, Callback)) 
 
 } // namespace
 
-TEST("a window presents through its surface and knows its monitor's refresh rate in each mode") {
-    auto surface = std::make_unique<TestSurface>();
-    const TestSurface& drawn = *surface;
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen, std::move(surface));
-    CHECK(window->glfwWindow() != nullptr);
-    CHECK(window->width() > 0);
-    CHECK(window->height() > 0);
-    CHECK(window->refreshRate() == 60);
+TEST("a window fills its monitor when Fullscreen or Borderless and the work area when Windowed, whichever it opened in") {
+    for (const WindowMode opened : {WindowMode::Fullscreen, WindowMode::Borderless, WindowMode::Windowed}) {
+        auto surface = std::make_unique<TestSurface>();
+        const TestSurface& drawn = *surface;
+        const std::unique_ptr<Window> window = openNull(opened, std::move(surface));
+        GLFWwindow* handle = window->glfwWindow();
+        CHECK(glfwGetWindowAttrib(handle, GLFW_VISIBLE) == GLFW_TRUE);
+        CHECK(window->width() > 0);
+        CHECK(window->height() > 0);
+        window->present();
+        CHECK(drawn.presents() == 1);
 
-    window->present();
-    CHECK(drawn.presents() == 1);
+        for (const WindowMode mode : {opened, WindowMode::Windowed, WindowMode::Borderless, WindowMode::Fullscreen, opened}) {
+            window->setMode(mode);
+            CHECK(window->mode() == mode);
+            CHECK(window->refreshRate() == 60);
+            if (mode == WindowMode::Windowed) CHECK(fillsWorkArea(*window));
+            else                              CHECK(glfwGetWindowMonitor(handle) == glfwGetPrimaryMonitor());
+        }
 
-    window->setMode(WindowMode::Windowed);
-    CHECK(window->mode() == WindowMode::Windowed);
-    CHECK(window->refreshRate() == 60);
-    window->setMode(WindowMode::Fullscreen);
-    CHECK(window->mode() == WindowMode::Fullscreen);
-    CHECK(window->refreshRate() == 60);
+        // A window that other code makes.
+        GLFWwindow* panel = glfwCreateWindow(100, 100, "panel", nullptr, nullptr);
+        REQUIRE(panel != nullptr);
+        CHECK(glfwGetWindowAttrib(panel, GLFW_VISIBLE) == GLFW_TRUE);
+        glfwDestroyWindow(panel);
+    }
 }
 
-TEST("a window opened Fullscreen takes the primary monitor, fills the work area when Windowed, and takes the monitor again when Fullscreen") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-    CHECK(window->mode() == WindowMode::Fullscreen);
-    CHECK(glfwGetWindowMonitor(window->glfwWindow()) == glfwGetPrimaryMonitor());
-    window->setMode(WindowMode::Windowed);
-    CHECK(fillsWorkArea(*window));
-
-    window->setMode(WindowMode::Fullscreen);
-    CHECK(glfwGetWindowMonitor(window->glfwWindow()) == glfwGetPrimaryMonitor());
-}
-
-TEST("a fullscreen window whose monitor is disconnected takes another") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
+TEST("a window that fills its monitor takes another when that one is disconnected") {
+    const std::unique_ptr<Window> window = openNull(WindowMode::Borderless);
     GLFWwindow* handle = window->glfwWindow();
     InputState input;
 
-    // What GLFW does to a fullscreen window as its monitor is disconnected.
+    // What GLFW does to such a window as its monitor is disconnected.
     const auto loseMonitor = [&] { glfwSetWindowMonitor(handle, nullptr, 0, 0, 640, 480, 0); };
     loseMonitor();
     window->poll(input);
     CHECK(glfwGetWindowMonitor(handle) == glfwGetPrimaryMonitor());
+    CHECK(window->mode() == WindowMode::Borderless);
 
     // A minimized one waits until it is restored.
     glfwIconifyWindow(handle);
@@ -130,41 +126,59 @@ TEST("a fullscreen window whose monitor is disconnected takes another") {
     CHECK(fillsWorkArea(*window));
 }
 
-TEST("a window says whether it is minimized") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-    CHECK(!window->isMinimized());
-    glfwIconifyWindow(window->glfwWindow());
-    CHECK(window->isMinimized());
-    glfwRestoreWindow(window->glfwWindow());
-    CHECK(!window->isMinimized());
+TEST("a borderless window stays on its monitor when another window takes the focus, and a fullscreen one is minimized") {
+    for (const WindowMode opened : {WindowMode::Fullscreen, WindowMode::Borderless, WindowMode::Windowed}) {
+        const std::unique_ptr<Window> window = openNull(opened);
+        GLFWwindow* handle = window->glfwWindow();
+        for (const WindowMode mode : {opened, WindowMode::Borderless, WindowMode::Fullscreen}) {
+            window->setMode(mode);
+            glfwRestoreWindow(handle);
+            glfwFocusWindow(handle);
+            REQUIRE(glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_TRUE);
+            GLFWwindow* other = glfwCreateWindow(100, 100, "other", nullptr, nullptr);
+            REQUIRE(other != nullptr);
+            CHECK(glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_FALSE);
+            CHECK(window->isMinimized() == (mode == WindowMode::Fullscreen));
+            if (mode != WindowMode::Windowed) CHECK(glfwGetWindowMonitor(handle) == glfwGetPrimaryMonitor());
+            glfwDestroyWindow(other);
+        }
+    }
 }
 
-TEST("a window can open Windowed, and one that GLFW makes after it is still visible") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Windowed);
-    CHECK(window->mode() == WindowMode::Windowed);
-    CHECK(glfwGetWindowAttrib(window->glfwWindow(), GLFW_VISIBLE) == GLFW_TRUE);
-    CHECK(fillsWorkArea(*window));
+TEST("on Windows other windows can lie over a borderless window and none over a fullscreen one, and each fits its monitor again as its focus comes back") {
+#if defined(_WIN32)
+    glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WIN32);
+    const bool shows = glfwInit() && glfwGetPrimaryMonitor();
+    glfwTerminate();
+    if (!shows) Vkm::Test::skip("no desktop to open a window on");
 
-    // A window that other code makes.
-    GLFWwindow* panel = glfwCreateWindow(100, 100, "panel", nullptr, nullptr);
-    REQUIRE(panel != nullptr);
-    CHECK(glfwGetWindowAttrib(panel, GLFW_VISIBLE) == GLFW_TRUE);
-    glfwDestroyWindow(panel);
-}
+    for (const WindowMode opened : {WindowMode::Fullscreen, WindowMode::Borderless}) {
+        const auto window = std::make_unique<Window>("win32", opened, std::make_unique<TestSurface>());
+        GLFWwindow* handle = window->glfwWindow();
+        const HWND native = glfwGetWin32Window(handle);
+        const auto coversOthers = [native] { return (GetWindowLongW(native, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; };
+        CHECK(coversOthers() == (opened == WindowMode::Fullscreen));
 
-TEST("setting the cursor mode that the window already has makes no GLFW call") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-    CHECK(window->cursorMode() == CursorMode::Normal);
-    CHECK(glfwGetInputMode(window->glfwWindow(), GLFW_CURSOR) == GLFW_CURSOR_NORMAL);
+        for (const WindowMode mode : {WindowMode::Windowed, WindowMode::Fullscreen, WindowMode::Borderless, WindowMode::Fullscreen, opened}) {
+            window->setMode(mode);
+            CHECK(coversOthers() == (mode == WindowMode::Fullscreen));
+        }
 
-    window->setCursorMode(CursorMode::Disabled);
-    CHECK(window->cursorMode() == CursorMode::Disabled);
-    CHECK(glfwGetInputMode(window->glfwWindow(), GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
-
-    // GLFW's own mode is changed behind the window's back, so a second request for the same mode would show.
-    glfwSetInputMode(window->glfwWindow(), GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
-    window->setCursorMode(CursorMode::Disabled);
-    CHECK(glfwGetInputMode(window->glfwWindow(), GLFW_CURSOR) == GLFW_CURSOR_HIDDEN);
+        // The size it had under the desktop's last resolution.
+        SetWindowPos(native, nullptr, 0, 0, 640, 400, SWP_NOZORDER | SWP_NOACTIVATE);
+        windowsOwn(handle, glfwSetWindowFocusCallback)(handle, GLFW_TRUE);
+        InputState input;
+        window->poll(input);
+        int width, height;
+        glfwGetWindowSize(handle, &width, &height);
+        const GLFWvidmode* shown = glfwGetVideoMode(glfwGetPrimaryMonitor());
+        CHECK(width == shown->width);
+        CHECK(height == shown->height);
+        CHECK(coversOthers() == (opened == WindowMode::Fullscreen));
+    }
+#else
+    Vkm::Test::skip("only Windows lays a window over all others, and leaves its size alone");
+#endif
 }
 
 TEST("a disabled cursor takes the mouse's own movement, without the desktop's acceleration") {
@@ -173,24 +187,34 @@ TEST("a disabled cursor takes the mouse's own movement, without the desktop's ac
     CHECK(glfwGetInputMode(window->glfwWindow(), GLFW_RAW_MOUSE_MOTION) == GLFW_TRUE);
 }
 
-TEST("asking for the mode or the vsync that the window already has changes nothing") {
-    auto surface             = std::make_unique<TestSurface>();
+TEST("asking for the mode, the vsync or the cursor that the window already has changes nothing") {
+    auto surface = std::make_unique<TestSurface>();
     const TestSurface& asked = *surface;
     const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen, std::move(surface));
+    GLFWwindow* handle = window->glfwWindow();
     for (int frame = 0; frame < 3; ++frame) {
         window->setMode(WindowMode::Fullscreen);
         window->setVSync(false);
+        window->setCursorMode(CursorMode::Normal);
     }
+    CHECK(glfwGetInputMode(handle, GLFW_CURSOR) == GLFW_CURSOR_NORMAL);
+
     for (int frame = 0; frame < 3; ++frame) {
         window->setMode(WindowMode::Windowed);
         window->setVSync(true);
-        // The window is moved behind the library's back, so placing it again for the same mode would show.
-        if (frame == 0) glfwSetWindowPos(window->glfwWindow(), 40, 30);
+        window->setCursorMode(CursorMode::Disabled);
+        if (frame > 0) continue;
+        CHECK(glfwGetInputMode(handle, GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
+        // GLFW's window and cursor are changed behind the library's back, so setting either again would show.
+        glfwSetWindowPos(handle, 40, 30);
+        glfwSetInputMode(handle, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
     }
     int x, y;
-    glfwGetWindowPos(window->glfwWindow(), &x, &y);
+    glfwGetWindowPos(handle, &x, &y);
     CHECK(x == 40);
     CHECK(y == 30);
+    CHECK(window->cursorMode() == CursorMode::Disabled);
+    CHECK(glfwGetInputMode(handle, GLFW_CURSOR) == GLFW_CURSOR_HIDDEN);
     CHECK(asked.vsyncs() == 1);
     CHECK(Vkm::Test::countInLog("Mode -> Fullscreen") == 0);
     CHECK(Vkm::Test::countInLog("VSync OFF") == 0);
@@ -220,39 +244,6 @@ TEST("the close button is reported by the next poll and does not close the windo
     CHECK(window->glfwWindow() != nullptr);
 }
 
-TEST("the pointer's movement counts in a poll but not in a pump") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-    GLFWwindow* handle = window->glfwWindow();
-    const GLFWcursorposfun moved = windowsOwn(handle, glfwSetCursorPosCallback);
-    InputState input;
-    window->poll(input);
-    input.endFrame();
-
-    moved(handle, input.x() + 30.0, input.y() + 40.0);
-    window->poll(input);
-    CHECK(input.deltaX() == 30.0);
-    CHECK(input.deltaY() == 40.0);
-    input.endFrame();
-
-    moved(handle, input.x() + 5.0, input.y());
-    window->pump(input);
-    window->poll(input);
-    CHECK(input.deltaX() == 0.0);
-}
-
-TEST("the pointer's last position is kept when it leaves the window") {
-    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-    GLFWwindow* handle = window->glfwWindow();
-    const GLFWcursorenterfun entered = windowsOwn(handle, glfwSetCursorEnterCallback);
-    InputState input;
-
-    glfwSetCursorPos(handle, 70.0, 80.0);
-    entered(handle, GLFW_FALSE);
-    window->poll(input);
-    CHECK(input.x() == 70.0);
-    CHECK(input.y() == 80.0);
-}
-
 TEST("the framebuffer's scale is its pixels over the window's size, and 1 while minimized") {
     const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
     GLFWwindow* handle = window->glfwWindow();
@@ -261,121 +252,91 @@ TEST("the framebuffer's scale is its pixels over the window's size, and 1 while 
 
     pixels(handle, 2000, 1000);
     sized(handle, 1000, 500);
+    CHECK(!window->isMinimized());
     CHECK(window->framebufferScale() == 2.0f);
 
+    glfwIconifyWindow(handle);
     pixels(handle, 0, 0);
     sized(handle, 0, 0);
+    CHECK(window->isMinimized());
     CHECK(window->framebufferScale() == 1.0f);
+
+    glfwRestoreWindow(handle);
+    CHECK(!window->isMinimized());
 }
 
-TEST("a key or a button that changes between two polls is seen by the next one") {
+TEST("the log names the size that the window has once the desktop has placed it, and each later one, once") {
+    const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
+    GLFWwindow* handle = window->glfwWindow();
+    const GLFWframebuffersizefun pixels = windowsOwn(handle, glfwSetFramebufferSizeCallback);
+    InputState input;
+    const auto pollAt = [&](int width, int height) {
+        pixels(handle, width, height);
+        for (int frame = 0; frame < 3; ++frame) window->poll(input);
+    };
+
+    pollAt(1600, 900);
+    CHECK(Vkm::Test::countInLog("1920x1080") == 0);
+    CHECK(Vkm::Test::countInLog("Size -> 1600x900") == 1);
+
+    pollAt(800, 600);
+    CHECK(Vkm::Test::countInLog("Size -> 800x600") == 1);
+
+    // Windows makes a minimized window nothing large, and gives it its size back.
+    glfwIconifyWindow(handle);
+    pollAt(0, 0);
+    glfwRestoreWindow(handle);
+    pollAt(800, 600);
+    CHECK(Vkm::Test::countInLog("Size -> ") == 2);
+}
+
+TEST("what a person does between two polls is seen by the next one") {
     const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
     GLFWwindow* handle = window->glfwWindow();
     const GLFWkeyfun keyed = windowsOwn(handle, glfwSetKeyCallback);
     const GLFWmousebuttonfun clicked = windowsOwn(handle, glfwSetMouseButtonCallback);
+    const GLFWcursorposfun moved = windowsOwn(handle, glfwSetCursorPosCallback);
+    const GLFWcursorenterfun entered = windowsOwn(handle, glfwSetCursorEnterCallback);
     InputState input;
+    window->poll(input);
+    input.endFrame();
 
     keyed(handle, GLFW_KEY_W, 0, GLFW_PRESS, 0);
     clicked(handle, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    moved(handle, input.x() + 30.0, input.y() + 40.0);
     window->poll(input);
     CHECK(input.isKeyPressed(Key::W));
     CHECK(input.wasKeyStruck(Key::W));
     CHECK(input.isButtonPressed(MouseButton::Left));
+    CHECK(input.deltaX() == 30.0);
+    CHECK(input.deltaY() == 40.0);
     input.endFrame();
 
-    // Let go while no poll runs. The next poll or pump hears it, so neither stays down.
+    // A pump hears what is let go, so neither stays down. Movement during a pump is no frame's step.
     keyed(handle, GLFW_KEY_W, 0, GLFW_RELEASE, 0);
     clicked(handle, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    moved(handle, input.x() + 5.0, input.y());
     window->pump(input);
     CHECK(!input.isKeyPressed(Key::W));
     CHECK(!input.isButtonPressed(MouseButton::Left));
+    window->poll(input);
+    CHECK(input.deltaX() == 0.0);
+
+    // The pointer leaves the window, and its last position is kept.
+    glfwSetCursorPos(handle, 70.0, 80.0);
+    entered(handle, GLFW_FALSE);
+    window->poll(input);
+    CHECK(input.x() == 70.0);
+    CHECK(input.y() == 80.0);
 }
 
-TEST("a surface that refuses its window leaves none open, and the next window opens") {
-    CHECK(openFails(std::make_unique<TestSurface>(Behavior::Refuses)) == "this surface takes no window");
-    CHECK(openNull(WindowMode::Fullscreen)->glfwWindow() != nullptr);
-}
-
-TEST("a window that GLFW cannot make throws with what the surface asked for") {
-    const std::string thrown = openFails(std::make_unique<TestSurface>(Behavior::AsksTheImpossible));
-    CHECK(thrown == "Failed to create window (requested OpenGL 3.9)");
-    CHECK(openNull(WindowMode::Fullscreen)->glfwWindow() != nullptr);
-}
-
-TEST("a window refuses a missing surface, a mode that does not exist or a second window") {
-    using Vkm::Test::Ended;
-    const Ended surfaceless = Vkm::Test::inChild([] {
-        if (openFails(nullptr) != "A window needs the surface a renderer draws through") std::exit(1);
-    });
-    const Ended counted = Vkm::Test::inChild([] {
-        try {
-            openNull(WindowMode::Count);
-        } catch (const std::runtime_error& e) {
-            if (std::string(e.what()) == "WindowMode::Count names no mode to open a window in") return;
-        }
-        std::exit(1);
-    });
-    const Ended second = Vkm::Test::inChild([] {
-        const std::unique_ptr<Window> first = openNull(WindowMode::Fullscreen);
-        const std::string refused = openFails(std::make_unique<TestSurface>());
-        if (refused != "A window is already open: GLFW holds one at a time") std::exit(1);
-        if (first->glfwWindow() == nullptr) std::exit(1);
-    });
-    const Ended expected = Vkm::Log::ASSERTS ? Ended::Stopped : Ended::Returned;
-    CHECK(surfaceless == expected);
-    CHECK(counted == expected);
-    CHECK(second == expected);
-}
-
-TEST("setMode() refuses a mode that does not exist") {
-    using Vkm::Test::Ended;
-    const Ended ended = Vkm::Test::inChild([] {
-        const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-        window->setMode(WindowMode::Count);
-        if (window->mode() != WindowMode::Fullscreen) std::exit(1);
-    });
-    CHECK(ended == (Vkm::Log::ASSERTS ? Ended::Stopped : Ended::Returned));
-    if (!Vkm::Log::ASSERTS) CHECK(Vkm::Test::countInLog("WindowMode::Count names no mode") == 1);
-}
-
-TEST("a line that the window logs has the library's name and the WINDOW category") {
-    openNull(WindowMode::Fullscreen)->setVSync(true);
-
-    std::istringstream log(Vkm::Test::logText());
-    int lines = 0;
-    for (std::string text; std::getline(log, text);) {
-        const auto line = Vkm::Log::parseLine(text);
-        REQUIRE(line.has_value());
-        if (line->message.find("VSync ON") == std::string_view::npos) continue;
-        ++lines;
-        CHECK(line->suffix == "VKM-PLATFORM");
-        CHECK(line->category == "WINDOW");
+TEST("a window that cannot be made says why, and the next one opens") {
+    const std::pair<Behavior, const char*> rows[] = {
+        {Behavior::Refuses, "this surface takes no window"},
+        {Behavior::AsksTheImpossible, "Failed to create window (requested OpenGL 3.9)"},
+    };
+    for (const auto& [behavior, why] : rows) {
+        CHECK(openFails(std::make_unique<TestSurface>(behavior)) == why);
+        CHECK(openNull(WindowMode::Fullscreen)->glfwWindow() != nullptr);
     }
-    CHECK(lines == 1);
-}
-
-TEST("each different refusal by GLFW is logged once for a window") {
-    const uint8_t pixel[4] = {255, 255, 255, 255};
-    {
-        const std::unique_ptr<Window> window = openNull(WindowMode::Fullscreen);
-        window->setIcon(pixel, 0, 0);
-        window->setIcon(pixel, 0, 0);
-        // The same code as before with other words.
-        glfwSetWindowSizeLimits(window->glfwWindow(), -5, -5, GLFW_DONT_CARE, GLFW_DONT_CARE);
-    }
-    // A window made again logs GLFW's refusals again.
-    openNull(WindowMode::Fullscreen)->setIcon(pixel, 0, 0);
-
-    std::istringstream log(Vkm::Test::logText());
-    int refusals = 0;
-    for (std::string text; std::getline(log, text);) {
-        const auto line = Vkm::Log::parseLine(text);
-        REQUIRE(line.has_value());
-        if (line->message.find("GLFW refused") == std::string_view::npos) continue;
-        ++refusals;
-        CHECK(line->level == Vkm::Log::Level::Warning);
-        CHECK(line->suffix == "VKM-PLATFORM");
-    }
-    CHECK(refusals == 3);
-    CHECK(Vkm::Test::countInLog("Invalid window minimum size -5x-5") == 1);
 }

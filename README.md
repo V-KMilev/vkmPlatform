@@ -6,7 +6,7 @@ It has five parts, and each is a folder under `vkm_platform/`:
 
 | Part                               | What it gives a program                                                                                 |
 |------------------------------------|---------------------------------------------------------------------------------------------------------|
-| [`window/`](#the-window)           | The window, its cursor, and fullscreen or windowed mode                                                 |
+| [`window/`](#the-window)           | The window, its cursor, and its mode: fullscreen, borderless or windowed                                |
 | [`input/`](#input)                 | One frame of keys, buttons, pointer, wheel, typed text and dropped files                                |
 | [`time/`](#the-frame-pacer)        | A loop's frames held to a rate                                                                          |
 | [`threading/`](#the-thread-pool)   | One thread pool: loops split over the cores, and background tasks                                       |
@@ -84,7 +84,7 @@ The headers document every call, and [how it works](docs/how-it-works.md) explai
 
 A `Window` is open for as long as the object lives, and only one can be open at a time. GLFW requires that the window is made, polled and asked on the main thread.
 
-- **It opens on the primary monitor and has no size of its own.** `WindowMode::Fullscreen` takes the whole monitor in the video mode it already shows, and another one when that monitor is disconnected. `WindowMode::Windowed` fills the monitor's work area, maximized. `setMode` switches between them on the monitor the window is on. A tool that wants a smaller window calls GLFW's `glfwRestoreWindow` and `glfwSetWindowSize` with `glfwWindow()`.
+- **It opens on the primary monitor and has no size of its own.** `WindowMode::Fullscreen` and `WindowMode::Borderless` fill the monitor without a frame, in the video mode it already shows, and take another one when that monitor is disconnected. A fullscreen window lies over all others on Windows, and is minimized when the user goes to another one. A borderless window stays there, and the other can lie over it. `WindowMode::Windowed` fills the monitor's work area, maximized. `setMode` switches between them on the monitor the window is on. A tool that wants a smaller window calls GLFW's `glfwRestoreWindow` and `glfwSetWindowSize` with `glfwWindow()`.
 - **The close button is only a report.** `closeClicked()` says that it was pressed, and the program decides what to do.
 - **The window names no graphics API.** A renderer implements `WindowSurface`, which gives the window its hints, takes the window once it exists, presents each frame and sets the swap interval. The program hands the surface to the window it opens.
 
@@ -119,9 +119,14 @@ More: [threads](docs/how-it-works.md#threads).
 
 ### Processes and files
 
-- **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started.
+- **`ChildProcess`** runs a program in the background. Its errors can be read while it runs, and its output is kept whole as its answer. `stop` asks it to end, and after a grace that you choose ends what is left, with everything it started. One that is started with `converse` can also be written to, and its answers read while it runs.
+- **`TerminalProcess`** runs a program in a terminal of its own, which your program shows and types into. It carries the bytes both ways and gives the terminal its size, and what the bytes mean is for you to draw. No call that a frame needs waits. Closing the terminal ends the program, but not a browser that it opened.
 - **`DynamicLibrary`** loads a library and finds its symbols. It can load a copy, so that the original can be rebuilt while the program runs.
-- **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone. The claim ends with the process, even in a crash.
+- **`FileLock`** claims a file. A second claim is refused, or with `wait` waits until the first is gone, and `heldElsewhere()` tells a claim that was refused from one that failed. The claim ends with the process, even in a crash.
+- **`LocalConnection`** carries lines of text between two programs on this computer, both ways, and neither sending nor receiving waits. A `LocalListener` waits for programs to call. It takes only those that say its word, and no other computer reaches it.
+- **`flushToDisk`** waits until the disk holds what was written to a file.
+- **`replaceFile`** renames a file over another in one step. On Windows it waits, for as long as you choose, while another program has one of them open.
+- **`removeFile`** deletes a file, and frees its name at once, even while the file is being flushed.
 - **This process:** `executableDir`, `userConfigDir`, `userStateDir` and `userDocumentsDir` give the folders a program needs. `listenForStop` and `stopRequested` let it leave its loop when the system asks it to stop. `attachParentConsole` lets a Windows GUI program print to the console it was started from.
 - **Failures:** after `reportCrashes`, a crash leaves a report of what crashed, where, and its stack. `showFailure` tells the person at the screen why a program could not start.
 - **`VKM_PLATFORM_PREFER_DISCRETE_GPU()`** asks a Windows laptop with two GPUs for the discrete one. On Linux it does nothing.
@@ -130,7 +135,7 @@ More: [processes](docs/how-it-works.md#processes).
 
 ## Rules that hold everywhere
 
-- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead: it changes nothing, returns false or nothing, and logs the same reason at Error. A `Window` that is refused throws, like one that cannot open. Nothing notices a window or an input used off the main thread, nor a `ChildProcess` used from two threads at once.
+- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead: it changes nothing, returns false or nothing, and logs the same reason at Error. A `Window` that is refused throws, like one that cannot open. Nothing notices a window or an input used off the main thread, nor a `ChildProcess` or a `TerminalProcess` used from two threads at once.
 - **Text is UTF-8,** and so are paths. On Windows, `std::filesystem` and the system's narrow calls read text by the code page, so a program there must run with the UTF-8 one (`activeCodePage` in its manifest).
 
 ## Adding it to a project
@@ -148,7 +153,7 @@ Then `add_subdirectory` it, after the one target it needs and does not bring: `v
 #include "vkm_platform/window/window.h"
 ```
 
-**Requirements:** C++17 and CMake 3.28, with GCC 15.2 or Clang 21.1.8, the versions that CI builds with (`ci/toolchain.json`). The compiler must run as `g++` or `clang++`; clang-cl is refused. GLFW is C, so the project enables C as well as C++ at its top. On Linux, GLFW needs the X11 and the Wayland headers, because it builds for both, and a `ChildProcess` starts only on Linux 5.3 or later. The library links the system libraries it needs by itself.
+**Requirements:** C++17 and CMake 3.28, with GCC 15.2 or Clang 21.1.8, the versions that CI builds with (`ci/toolchain.json`). The compiler must run as `g++` or `clang++`; clang-cl is refused. GLFW is C, so the project enables C as well as C++ at its top. On Linux, GLFW needs the X11 and the Wayland headers, because it builds for both, and a `ChildProcess` or a `TerminalProcess` starts only on Linux 5.3 or later. On Windows, a `TerminalProcess` starts only on Windows 10 1809 or later. The library links the system libraries it needs by itself.
 
 | Option                     | Default | What                                                                                                     |
 |----------------------------|---------|----------------------------------------------------------------------------------------------------------|
@@ -157,34 +162,39 @@ Then `add_subdirectory` it, after the one target it needs and does not bring: `v
 
 Asserts follow vkmLog's switch, `VKM_LOG_ASSERTS`, or the build type when that is not set.
 
-**Using GLFW yourself,** as a `WindowSurface` does: the library links GLFW privately, so you get no include path to it. Link `glfw` and include `vkm_platform/glfw_api.h`, which is the only way to GLFW's header. GLFW is static unless you set `GLFW_LIBRARY_TYPE` to `SHARED` first. Do that when something else in your program links GLFW too.
+**Using GLFW yourself,** as a `WindowSurface` does: the library links GLFW privately, so you get no include path to it. Link `glfw` and include `vkm_platform/glfw_api.h`, which is the only way to GLFW's headers. GLFW is static unless you set `GLFW_LIBRARY_TYPE` to `SHARED` first. Do that when something else in your program links GLFW too.
 
 ## Headers
 
 Each header is under `vkm_platform/`. The library's own headers are under `vkm_platform/detail/`, and no program includes them.
 
-| Header                      | What                                                                                                                                                        |
-|-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `window/window.h`           | `Window`, `WindowMode`, `CursorMode`                                                                                                                        |
-| `window/window_surface.h`   | `WindowSurface`                                                                                                                                             |
-| `input/key.h`               | `Key`, `MouseButton`, their names, and the list that each is made from                                                                                      |
-| `input/input_state.h`       | `InputState`                                                                                                                                                |
-| `time/frame_pacer.h`        | `FramePacer`                                                                                                                                                |
-| `threading/thread_pool.h`   | `parallelFor`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
-| `process/dynamic_library.h` | `DynamicLibrary`                                                                                                                                            |
-| `process/child_process.h`   | `ChildProcess`                                                                                                                                              |
-| `process/file_lock.h`       | `FileLock`                                                                                                                                                  |
-| `process/this_process.h`    | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                               |
-| `process/failure.h`         | `reportCrashes`, `showFailure`                                                                                                                              |
-| `process/discrete_gpu.h`    | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`                                                                                                                        |
-| `glfw_api.h`                | GLFW's header, for code that links `glfw` itself                                                                                                            |
-| `windows_api.h`             | The Windows headers, for the library's sources and `glfw_api.h`                                                                                             |
+| Header                       | What                                                                                                                                                        |
+|------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `window/window.h`            | `Window`, `WindowMode`, `CursorMode`                                                                                                                        |
+| `window/window_surface.h`    | `WindowSurface`                                                                                                                                             |
+| `input/key.h`                | `Key`, `MouseButton`, their names, and the list that each is made from                                                                                      |
+| `input/input_state.h`        | `InputState`                                                                                                                                                |
+| `time/frame_pacer.h`         | `FramePacer`                                                                                                                                                |
+| `threading/thread_pool.h`    | `parallelFor`, `addTask`, `Batch`, `addBatch`, `waitForBatch`, `runQueued`, `logicalCpuCount`, `startPool`, `workerCount`, `isWorkerThread`, `shutdownPool` |
+| `process/dynamic_library.h`  | `DynamicLibrary`                                                                                                                                            |
+| `process/child_process.h`    | `ChildProcess`                                                                                                                                              |
+| `process/file_lock.h`        | `FileLock`                                                                                                                                                  |
+| `process/local_connection.h` | `LocalConnection`, `LocalListener`                                                                                                                          |
+| `process/terminal_process.h` | `TerminalProcess`, `TerminalSize`                                                                                                                           |
+| `process/file_flush.h`       | `flushToDisk`                                                                                                                                               |
+| `process/file_replace.h`     | `replaceFile`                                                                                                                                               |
+| `process/file_remove.h`      | `removeFile`                                                                                                                                                |
+| `process/this_process.h`     | `executableDir`, `userConfigDir`, `userStateDir`, `userDocumentsDir`, `attachParentConsole`, `listenForStop`, `stopRequested`                               |
+| `process/failure.h`          | `reportCrashes`, `showFailure`                                                                                                                              |
+| `process/discrete_gpu.h`     | `VKM_PLATFORM_PREFER_DISCRETE_GPU()`                                                                                                                        |
+| `glfw_api.h`                 | GLFW's headers, for code that links `glfw` itself                                                                                                           |
+| `windows_api.h`              | The Windows headers, for the library's sources and `glfw_api.h`                                                                                             |
 
 ## Tests
 
 `VKM_PLATFORM_BUILD_TESTS` builds the library's suite, in `tests/`. It uses [vkmTest](https://github.com/V-KMilev/vkmTest), so add its target `vkm_test` before the library. Each test is a `TEST("what works")` in `tests/<topic>.cpp`. It becomes a CTest named `vkm_platform: <what works>` and runs in a process of its own. In a project that calls `enable_testing()`, run them with `ctest -L vkm_platform`, and add `-C <config>` under a multi-config generator. Beside them, CTests check the library as a consumer builds it: its includes and its CMake.
 
-The window is tested on GLFW's null platform, which needs no display. That covers its surface, its one monitor, its modes and its callbacks. `x11/window.cpp` also opens one on X11, on a virtual server (Xvfb) that it starts itself, and is skipped where Xvfb is not installed. What only a real desktop has is checked by hand: input arriving in a poll, the close button, how cursor modes and the icon look, the mouse's own movement, a second monitor, one that is disconnected, the video mode of a fullscreen window, and how the desktop maximizes and restores a window. Crashes are made in a child process, and the test reads the report they leave.
+The window is tested on GLFW's null platform, which needs no display. That covers its surface, its one monitor, its modes and its callbacks. `x11/window.cpp` also opens one on X11, on a virtual server (Xvfb) that it starts itself, and is skipped where Xvfb is not installed. On Windows, one test shows a fullscreen window on the desktop for a moment. What only a real desktop has is checked by hand: input arriving in a poll, the close button, how cursor modes and the icon look, the mouse's own movement, a second monitor, one that is disconnected, the video mode of a fullscreen window, how it lies beside other windows while they have the focus, and how the desktop maximizes and restores a window. Crashes are made in a child process, and the test reads the report they leave.
 
 ## License
 

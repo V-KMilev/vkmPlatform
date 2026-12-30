@@ -25,6 +25,8 @@ target_compile_definitions(vkm_platform_tests PRIVATE
     VKM_TEST_SUITE="vkm_platform"
     VKM_TEST_MODULE="$<TARGET_FILE_NAME:vkm_platform_test_module>"
     VKM_TEST_LISTENER="$<TARGET_FILE_NAME:vkm_platform_test_listener>"
+    VKM_TEST_NEEDED="$<TARGET_FILE_NAME:vkm_platform_test_needed>"
+    VKM_TEST_NEEDING="$<TARGET_FILE_NAME:vkm_platform_test_needing>"
 )
 
 # The library that the suite loads. The suite finds it beside itself, by its name.
@@ -41,6 +43,18 @@ else()
     target_compile_options(vkm_platform_test_module PRIVATE -fno-sanitize=undefined)
 endif()
 add_dependencies(vkm_platform_tests vkm_platform_test_module)
+
+# A library, and one that it needs. In a folder of their own, because the loader looks beside the program too.
+add_library(vkm_platform_test_needed SHARED ${CMAKE_CURRENT_SOURCE_DIR}/fixture/needed.cpp)
+add_library(vkm_platform_test_needing MODULE ${CMAKE_CURRENT_SOURCE_DIR}/fixture/needing.cpp)
+target_link_libraries(vkm_platform_test_needing PRIVATE vkm_platform_test_needed)
+set_target_properties(vkm_platform_test_needed vkm_platform_test_needing PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_platform_tests>/needing
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:vkm_platform_tests>/needing
+    BUILD_WITH_INSTALL_RPATH ON
+    INSTALL_RPATH            "$ORIGIN"
+)
+add_dependencies(vkm_platform_tests vkm_platform_test_needing)
 
 # The program that the suite starts and stops, beside the suite, where it finds the same libraries. A test runs a copy of it from another folder, so its rpath is always absolute: $ORIGIN would name the copy's folder.
 add_executable(vkm_platform_test_listener ${CMAKE_CURRENT_SOURCE_DIR}/fixture/listener.cpp)
@@ -59,15 +73,17 @@ vkm_discover_tests(vkm_platform_tests vkm_platform)
 vkm_test_includes("vkm_platform: every file includes only headers that it is allowed to" ${PROJECT_NAME}
     ALLOW
         "vkm_log/.*"
-        "GLFW/glfw3.h in glfw_api.h"
+        "GLFW/glfw3(native)?.h in glfw_api.h"
         "windows.h in windows_api.h"
+        "winsock2.h|ws2tcpip.h in winsock_api.h"
         "timeapi.h in frame_pacer.cpp"
         "shlobj.h in this_process.cpp"
         "dbghelp.h in failure.cpp"
-        "linux/close_range.h in child_process.cpp"
+        "linux/close_range.h in program_start.cpp"
+        "termios.h in terminal_process.cpp"
         "linux/futex.h in thread_pool.cpp"
         "pthread.h in thread_local_objects.cpp"
-        "dlfcn.h|execinfo.h|fcntl.h|link.h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
+        "dlfcn.h|execinfo.h|fcntl.h|link.h|netinet/[a-z]+[.]h|poll.h|sched.h|ucontext.h|unistd.h|sys/[a-z]+[.]h in .*[.]cpp"
         "tracy/Tracy.hpp in profile.h"
 )
 set(_doors "vkm_platform: no public header but glfw_api.h leads to GLFW's or Windows' headers")
@@ -81,7 +97,10 @@ vkm_test_consumer("vkm_platform: a project can add the library, and is told when
 vkm_test_calls("vkm_platform: the library calls Tracy only when its profiler is on" ${PROJECT_NAME} "[Tt]racy"
     CALLED ${VKM_PLATFORM_PROFILER}
 )
+vkm_test_calls("vkm_platform: the library links no call of a pseudo console, or no program with it would start on a Windows older than 10 1809" ${PROJECT_NAME} "PseudoConsole"
+    CALLED OFF
+)
 
-foreach(_target vkm_platform_tests vkm_platform_test_module vkm_platform_test_listener)
+foreach(_target vkm_platform_tests vkm_platform_test_module vkm_platform_test_needed vkm_platform_test_needing vkm_platform_test_listener)
     target_compile_options(${_target} PRIVATE ${_vkm_platform_warnings})
 endforeach()

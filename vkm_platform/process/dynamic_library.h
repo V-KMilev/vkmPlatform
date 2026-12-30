@@ -20,7 +20,9 @@ class DynamicLibrary {
         /**
          * @brief Load the library at @p path, after unloading any loaded before.
          *
-         * @return Whether it loaded; a failure is logged.
+         * A library that it needs can lie beside it. On Windows it is found there or beside the program, or it is the system's own, but it is not looked for in PATH. On Linux it is found beside it when the library was linked with `$ORIGIN` as its search path.
+         *
+         * @return Whether it loaded; a failure is logged, with the name of a library that it needs and that is not there.
          */
         [[nodiscard]] bool load(const std::filesystem::path& path);
 
