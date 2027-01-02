@@ -124,7 +124,7 @@ void startPool(size_t workers);
 /**
  * @brief Stop the pool: let the workers finish what they are running, join them, and drop the tasks still queued.
  *
- * Call it before main returns. Otherwise the pool would end after the objects its tasks write into are gone, and on Windows its join would hang.
+ * Call it before the objects that its tasks write into are gone, so before main returns. A program that ends without it, as by `exit`, ends at once and cuts off the tasks that still run.
  *
  * Afterwards parallelFor and batches run on their caller. A second call does nothing. Calling it from one of the pool's own threads is the caller's error.
  */

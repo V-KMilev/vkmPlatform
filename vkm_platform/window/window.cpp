@@ -226,8 +226,11 @@ void Window::open(const std::string& title, std::unique_ptr<WindowSurface> surfa
     glfwSetWindowIconifyCallback(m_handle, [](GLFWwindow* w, int minimized) {
         owner(w).m_minimized = minimized != 0;
     });
+    m_focused = glfwGetWindowAttrib(m_handle, GLFW_FOCUSED) != 0;
     glfwSetWindowFocusCallback(m_handle, [](GLFWwindow* w, int focused) {
-        if (focused) owner(w).m_refocused = true;
+        Window& window = owner(w);
+        window.m_focused = focused != 0;
+        if (focused) window.m_refocused = true;
     });
 
     glfwSetWindowCloseCallback(m_handle, [](GLFWwindow* w) { owner(w).m_closeHeard = true; });

@@ -27,10 +27,13 @@
 
 #include "vkm_platform/detail/hand_off_clock.h"
 #include "vkm_platform/detail/loop_split.h"
+#include "vkm_platform/process/child_process.h"
+#include "vkm_platform/process/this_process.h"
 #include "vkm_platform/threading/thread_pool.h"
 
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
+#include "process_helpers.h"
 
 namespace {
 
@@ -514,6 +517,15 @@ TEST("after the shutdown, which starts no pool, loops run on their caller and ba
     CHECK(Vkm::Test::countInLog("addTask after shutdownPool; the task is dropped") == 1);
     CHECK(!runQueued());
     CHECK(!ran.load());
+}
+
+TEST("exit() ends a program at once and with its own code while a task of the pool still runs, also when a worker calls it") {
+    for (const char* caller : {"main", "worker"}) {
+        Vkm::Platform::ChildProcess child;
+        REQUIRE(child.start(Vkm::Platform::executableDir() / VKM_TEST_LISTENER, {"exit", caller}));
+        Vkm::PlatformTest::runToExit(child);
+        CHECK(child.exitCode() == 4);
+    }
 }
 
 TEST("queuing and running a batch allocates no memory") {

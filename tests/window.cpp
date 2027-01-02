@@ -126,7 +126,7 @@ TEST("a window that fills its monitor takes another when that one is disconnecte
     CHECK(fillsWorkArea(*window));
 }
 
-TEST("a borderless window stays on its monitor when another window takes the focus, and a fullscreen one is minimized") {
+TEST("a window knows when another one takes the focus, and a borderless one then stays on its monitor while a fullscreen one is minimized") {
     for (const WindowMode opened : {WindowMode::Fullscreen, WindowMode::Borderless, WindowMode::Windowed}) {
         const std::unique_ptr<Window> window = openNull(opened);
         GLFWwindow* handle = window->glfwWindow();
@@ -135,9 +135,11 @@ TEST("a borderless window stays on its monitor when another window takes the foc
             glfwRestoreWindow(handle);
             glfwFocusWindow(handle);
             REQUIRE(glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_TRUE);
+            CHECK(window->isFocused());
             GLFWwindow* other = glfwCreateWindow(100, 100, "other", nullptr, nullptr);
             REQUIRE(other != nullptr);
             CHECK(glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_FALSE);
+            CHECK(!window->isFocused());
             CHECK(window->isMinimized() == (mode == WindowMode::Fullscreen));
             if (mode != WindowMode::Windowed) CHECK(glfwGetWindowMonitor(handle) == glfwGetPrimaryMonitor());
             glfwDestroyWindow(other);

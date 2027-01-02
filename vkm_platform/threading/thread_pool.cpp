@@ -15,7 +15,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -152,7 +151,7 @@ class Pool {
         };
 
         Pool(size_t threads, Loops loops);
-        ~Pool();
+        ~Pool() = delete;
 
         Pool(const Pool& other) = delete;
         Pool& operator=(const Pool& other) = delete;
@@ -251,10 +250,6 @@ Pool::Pool(size_t threads, Loops loops) : m_loops(loops) {
         return;
     }
     LOG_INFO("Thread pool: %zu worker(s) beside the main thread", m_workers.size());
-}
-
-Pool::~Pool() {
-    shutdown();
 }
 
 void Pool::addTask(std::packaged_task<void()> && task) {
@@ -521,9 +516,11 @@ struct Shape {
 
 constexpr Shape SERIAL{1, Loops::OnCaller};  ///< Without workers: a task still needs a thread.
 
-std::mutex                    g_poolMutex;      ///< Held while the pool is made, so that only one ever is.
-std::unique_ptr<Detail::Pool> g_madePool;       ///< Null until the pool is made; under g_poolMutex.
-std::atomic<Detail::Pool*>    g_pool{nullptr};  ///< The same pool, read without the lock.
+// The pool is made in bytes that nothing destroys. Windows ends the workers before it destroys the static objects of a DLL, so a destructor that joins them would wait there for good.
+alignas(Detail::Pool) unsigned char g_poolStorage[sizeof(Detail::Pool)];
+
+std::mutex                 g_poolMutex;      ///< Held while the pool is made, so that only one ever is.
+std::atomic<Detail::Pool*> g_pool{nullptr};  ///< Null until the pool is made.
 
 Shape defaultShape() {
     size_t cores = physicalCores();
@@ -537,15 +534,14 @@ Shape defaultShape() {
 
 void makePool(Shape shape) {
     // The caller holds g_poolMutex, and no pool exists yet.
-    g_madePool = std::make_unique<Detail::Pool>(shape.threads, shape.loops);
-    g_pool.store(g_madePool.get(), std::memory_order_release);
+    g_pool.store(new (g_poolStorage) Detail::Pool(shape.threads, shape.loops), std::memory_order_release);
 }
 
 Detail::Pool& pool() {
     if (Detail::Pool* made = g_pool.load(std::memory_order_acquire)) return *made;
     std::lock_guard<std::mutex> lock(g_poolMutex);
-    if (!g_madePool) makePool(defaultShape());
-    return *g_madePool;
+    if (!g_pool) makePool(defaultShape());
+    return *g_pool;
 }
 
 } // namespace
@@ -637,7 +633,7 @@ size_t logicalCpuCount() {
 void startPool(size_t workers) {
     std::lock_guard<std::mutex> lock(g_poolMutex);
     // An existing pool already runs work sized for its workers.
-    if (!VKM_GUARD(!g_madePool, "startPool once the pool is made or shut down")) return;
+    if (!VKM_GUARD(!g_pool, "startPool once the pool is made or shut down")) return;
     makePool(workers > 0 ? Shape{workers, Loops::Shared} : SERIAL);
 }
 
@@ -646,8 +642,8 @@ void shutdownPool() {
     {
         std::lock_guard<std::mutex> lock(g_poolMutex);
         // A pool that was never used is made with no threads, and a later first use finds it.
-        if (!g_madePool) makePool({});
-        made = g_madePool.get();
+        if (!g_pool) makePool({});
+        made = g_pool;
     }
     made->shutdown();
 }
