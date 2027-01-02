@@ -22,6 +22,7 @@
 // - "echo": answers each line of its input with "heard " and the line, until its input ends.
 // - "terminal": answers whether its input and both outputs are a terminal, then the terminal's size, now and each time it has another. Then it does what each line of its input says: "tell" and a variable answers its value, "wait" and a file waits for the file, "flood" and a file answers the numbers from 10000 to 39999 and then makes the file, "keep" and a file writes the other lines into it, "open" and a file starts a copy of itself in mode "late" outside of the terminal, as a browser would be, and "end" answers "last words" and exits with 4. Any other line is answered as in "echo".
 // - "fail": tells the person running it that it stops, and exits with 3.
+// - "exit" and a thread: calls `exit` with 4 on its "main" thread while a pool worker sleeps in a task, or on the "worker" itself.
 // - "own": a thread makes the objects "a", "b" and one that makes "c" as it is destroyed, and then the main thread makes "m". Each answers its name as it is destroyed.
 //
 // Four modes crash, after reportCrashes() with the folder they are given:
@@ -395,6 +396,22 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "fail") == 0) {
         Vkm::Platform::showFailure("The listener stops", "the suite asked it to fail");
         return 3;
+    }
+    if (argc > 2 && std::strcmp(argv[1], "exit") == 0) {
+        const bool onWorker = std::strcmp(argv[2], "worker") == 0;
+        std::atomic<bool> begun{false};
+        const auto sleepToTheEnd = [] {
+            std::this_thread::sleep_for(std::chrono::minutes(2));
+            std::_Exit(5);
+        };
+        Vkm::Platform::addTask([&begun, onWorker, sleepToTheEnd] {
+            if (onWorker) std::exit(4);
+            begun.store(true);
+            sleepToTheEnd();
+        });
+        if (onWorker) sleepToTheEnd();
+        while (!begun.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::exit(4);
     }
     if (argc > 1 && std::strcmp(argv[1], "own") == 0) {
         std::thread([] {
